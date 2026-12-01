@@ -120,9 +120,9 @@ the flow works on any screen size/resolution without hard-coded positions.
   and it is not in the middle of a send, it is woken. A server phone that connects
   later is picked up automatically. Phones used only via a request's `device`
   override are not kept awake (each send still wakes the screen at its start).
-- Each setting is applied on its own: if the phone blocks one (e.g. Xiaomi/MIUI/HyperOS
-  without Developer options > "USB debugging (Security settings)" → `WRITE_SETTINGS`
-  SecurityException), the other is still applied, one clear warning is logged with
+- Each setting is applied on its own: if the phone blocks one (`WRITE_SETTINGS`
+  SecurityException, e.g. ColorOS-based OnePlus/OPPO/Realme without "Disable
+  permission monitoring", or Xiaomi without "USB debugging (Security settings)"), the other is still applied, one clear warning is logged with
   the fix, and it is not retried every interval (only when the phone reconnects).
 - The original values are saved to `logs/keep_awake_state.json` before being changed;
   only settings that were actually changed are restored: when the server stops
@@ -156,8 +156,10 @@ the flow works on any screen size/resolution without hard-coded positions.
 
 - USB debugging enabled and the computer authorised.
 - Screen lock disabled (the server keeps the screen on, but cannot unlock it).
-- Xiaomi/Redmi/POCO: enable Developer options > "USB debugging (Security settings)"
-  so adb may change the screen timeout, or set Display > Sleep to "Never" by hand.
+- So adb may change the screen timeout: OnePlus/OPPO/Realme (ColorOS-based) enable
+  Developer options > "Disable permission monitoring"; Xiaomi/Redmi/POCO enable
+  Developer options > "USB debugging (Security settings)". Otherwise turn on
+  Developer options > "Stay awake" and pick the longest screen timeout by hand.
 - WhatsApp logged in.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.

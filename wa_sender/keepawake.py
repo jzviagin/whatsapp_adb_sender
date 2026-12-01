@@ -25,8 +25,10 @@ MAX_TIMEOUT_MS = 2147483647
 
 BLOCKED_HINT = (
     "the phone does not allow adb to change this setting (WRITE_SETTINGS). "
-    "On Xiaomi/Redmi/POCO enable Developer options > 'USB debugging (Security settings)' "
-    "and restart the server, or set Settings > Display > Sleep to 'Never' by hand")
+    "OnePlus/OPPO/Realme (ColorOS-based): enable Developer options > 'Disable permission "
+    "monitoring'; Xiaomi/Redmi/POCO: enable Developer options > 'USB debugging (Security "
+    "settings)'; then restart the server. Or by hand: Developer options > 'Stay awake' on "
+    "and the longest screen timeout")
 
 
 def _is_blocked(error):

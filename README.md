@@ -70,9 +70,11 @@ While the server runs it keeps its phone(s) — the ones chosen at startup — s
 turns off), then restores the phones' original screen settings when you stop it
 with Ctrl+C. Turn off with `"keep_awake": false` in the config.
 
-Xiaomi/Redmi/POCO phones block adb from changing the screen timeout until you enable
-Developer options > **USB debugging (Security settings)** (or set Display > Sleep to
-"Never" by hand); the log says so when that happens.
+Some phones block adb from changing the screen timeout (the log says so):
+
+- OnePlus/OPPO/Realme (ColorOS-based OxygenOS): Developer options > **Disable permission monitoring**
+- Xiaomi/Redmi/POCO: Developer options > **USB debugging (Security settings)**
+- Or by hand: Developer options > **Stay awake** on, and the longest screen timeout.
 
 ## Configuration
 
