@@ -2,41 +2,21 @@
 
 import argparse
 import json
-import logging
 import sys
 
 from .adb import Adb, list_devices
 from .config import load_config
+from .logs import setup_logging
 from .server import DevicePool, handle_send, serve
 from .ui import Screen
-
-
-class _DeviceDefault(logging.Filter):
-    def filter(self, record):
-        if not hasattr(record, "device"):
-            record.device = "-"
-        return True
-
-
-def setup_logging(cfg):
-    fmt = logging.Formatter("%(asctime)s %(levelname)-5s [%(device)s] %(message)s", "%H:%M:%S")
-    handlers = [logging.StreamHandler(sys.stderr)]
-    if cfg.get("log_file"):
-        handlers.append(logging.FileHandler(cfg["log_file"], encoding="utf-8"))
-    root = logging.getLogger("wa_sender")
-    root.setLevel(getattr(logging, str(cfg.get("log_level", "INFO")).upper(), logging.INFO))
-    for h in handlers:
-        h.setFormatter(fmt)
-        h.addFilter(_DeviceDefault())
-        root.addHandler(h)
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wa_sender", description="Send WhatsApp messages from an Android phone via adb")
     p.add_argument("--config", help="JSON config file (overrides defaults)")
-    p.add_argument("-v", "--verbose", action="store_true",
-                   help="debug logging: every screen read, pause and adb command")
-    p.add_argument("--log-file", help="also write the log to this file")
+    p.add_argument("-q", "--quiet", action="store_true",
+                   help="console shows steps only (the log file and GET /logs still get everything)")
+    p.add_argument("--log-file", help="log file (default logs/wa_sender.log, rotated)")
     p.add_argument("--debug-dir", help="on failure, save the screen layout and a screenshot here")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -58,8 +38,8 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     cfg = load_config(args.config)
-    if args.verbose:
-        cfg["log_level"] = "DEBUG"
+    if args.quiet:
+        cfg["console_level"] = "INFO"
     if args.log_file:
         cfg["log_file"] = args.log_file
     if args.debug_dir:

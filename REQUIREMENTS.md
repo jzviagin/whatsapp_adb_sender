@@ -38,6 +38,9 @@ driven over `adb`, triggered by a local HTTP request.
 Lists connected phones, their adb state, whether WhatsApp is installed and whether
 the phone is currently busy.
 
+### `GET /logs?lines=N`
+Returns the last N log lines (default 500, 0 = whole buffer) as plain text.
+
 ### `GET /health`
 Returns `{"status": "ok"}`.
 
@@ -75,9 +78,12 @@ the flow works on any screen size/resolution without hard-coded positions.
      or a date) is the date of the last exchange. Headers are found by the
      `date_divider` selector, or, if that finds none, by any centred WhatsApp
      text that reads as a date and is not part of a message;
-   - if no header is visible, scroll up until one appears: at most `max_scrolls`
-     (default 3) scrolls, stopping early when a scroll does not change the screen.
-     Not found → `last_message_date_not_found` error, nothing sent;
+   - every day's messages start with a date header, so if none is visible, keep
+     scrolling up until one appears. Swipes are slow and under half a screen so
+     the list never flings past a header. If a scroll no longer changes the screen
+     (top of chat) without a header, that is a bug → `last_message_date_not_found`
+     error, nothing sent. `max_scrolls` (default 100) is only a safety net against
+     an endless loop;
    - an unreadable date header → error (never guess).
    If the last exchange is too recent → `skipped` (nothing typed, no draft left).
 7. Tap the message box, type the message, verify it was typed, tap **Send**.
@@ -92,14 +98,17 @@ the flow works on any screen size/resolution without hard-coded positions.
 
 ## 6. Logging and debugging
 
-- Every step is logged to the console with time and phone serial: screens reached,
-  each tap (with what was tapped and where), typing, search results, date headers
-  seen, scrolls, the decision and the HTTP response.
-- `-v` / `--verbose` (or `"log_level": "DEBUG"`): also every screen read with the
-  elements it recognised, every random pause and every adb command.
-- `--log-file FILE` (or `"log_file"`): also write the log to a file.
-- `--debug-dir DIR` (or `"debug_dir"`): on any failure, save the last screen
-  layout (XML) and a screenshot (PNG) there.
+- Logging is **always on** and records everything: every adb command (with exit
+  code, duration and output), every screen read and what was recognised on it,
+  every tap (what and where), typing, pause, search result, date header, scroll,
+  decision and HTTP request/response. Lines carry a millisecond timestamp and the
+  phone serial.
+- Destinations, all at full detail:
+  - console (`-q` / `"console_level": "INFO"` hides the adb/screen detail on the console only);
+  - rotating file `logs/wa_sender.log` (50 MB × 10 files; `--log-file`, `log_file_*` config);
+  - in-memory buffer of the last 50 000 lines, served at `GET /logs?lines=N`.
+- On any failure the last screen layout (XML) and a screenshot (PNG) are saved
+  to `logs/debug/` (`--debug-dir` / `"debug_dir"`; `null` turns it off).
 
 ## 7. Multiple phones
 

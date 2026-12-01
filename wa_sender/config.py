@@ -26,12 +26,22 @@ DEFAULT_CONFIG = {
     "poll_interval": 0.5,          # how often the screen is re-read while waiting
     "screen_timeout": 15,          # max wait for an expected screen
     "search_timeout": 8,           # max wait for search results
-    "max_scrolls": 3,              # scrolls up in a chat to find a date header
+    # Scrolling up in a chat to find the newest date header. It keeps scrolling until a
+    # header appears; it stops early only if the screen stops changing (top of the chat,
+    # which would be a bug). max_scrolls is just a safety net against an endless loop.
+    "max_scrolls": 100,
+    "swipe_duration_ms": 1000,     # slow swipe, so the list does not fling past a header
+    "swipe_fraction": 0.4,         # scroll ~40% of the screen height per swipe
     "home_attempts": 5,
 
-    "log_level": "INFO",           # DEBUG shows every screen read and pause
-    "log_file": None,              # also write the log to this file
-    "debug_dir": None,             # on failure save screen layout + screenshot here
+    # Logging is always on: everything (every adb call, screen read, tap, pause...) goes
+    # to the console, a rotating log file and an in-memory buffer served at GET /logs.
+    "console_level": "DEBUG",      # INFO hides adb calls / screen reads on the console only
+    "log_file": "logs/wa_sender.log",
+    "log_file_max_mb": 50,         # rotate at 50 MB ...
+    "log_file_backups": 10,        # ... keeping 10 old files (~550 MB in total)
+    "log_buffer_lines": 50000,     # lines kept in memory for GET /logs
+    "debug_dir": "logs/debug",     # on failure save screen layout + screenshot here (null = off)
 
     "text_input": "auto",          # auto | input | adbkeyboard
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",

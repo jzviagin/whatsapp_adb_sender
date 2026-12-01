@@ -157,6 +157,7 @@ class FakeClock:
 
 def make_driver(phone, **cfg_over):
     cfg = load_config()
+    cfg["debug_dir"] = None
     cfg.update(cfg_over)
     clock = FakeClock()
     pauses = []
@@ -308,6 +309,25 @@ class ScrollAndDebugTests(unittest.TestCase):
             make_driver(phone, max_scrolls=3).send("+972501234567", "Hi", 7)
         self.assertEqual(counter["n"], 3)
 
+    def test_keeps_scrolling_until_header(self):
+        counter = {"n": 0}
+
+        def scroll(p):
+            counter["n"] += 1
+
+        def chat(p):
+            extra = [bubble(500 + counter["n"])]
+            if counter["n"] >= 12:             # header only appears after 12 scrolls
+                extra.append(divider("Saturday", 300))
+            return chat_screen(extra)(p)
+        phone = make_phone(RESULT_ON_WA, on_tap={("chat", "swipe"): scroll}, screens={"chat": chat})
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["last_message_date"]), (409, "2026-11-28"))
+        self.assertEqual(counter["n"], 12)
+        swipes = [e for e in phone.log if e[0] == "swipe"]
+        self.assertTrue(all(e[-1] == 1000 for e in swipes))          # slow swipes
+        self.assertTrue(all(e[4] - e[2] < 2400 * 0.5 for e in swipes))  # < half a screen each
+
     def test_debug_files_saved_on_failure(self):
         import os
         import tempfile
@@ -327,6 +347,36 @@ class ScrollAndDebugTests(unittest.TestCase):
         text = "\n".join(logs.output)
         self.assertIn("date headers on screen: ['Yesterday']", text)
         self.assertIn("result: skipped", text)
+
+
+class LoggingTests(unittest.TestCase):
+    def test_every_adb_call_is_logged(self):
+        import sys
+        from wa_sender import adb
+        with self.assertLogs("wa_sender.adb", "DEBUG") as logs:
+            out = adb._exec([sys.executable, "-c", "print('hello')"], 10, device="PHONE1")
+            with self.assertRaises(adb.AdbError):
+                adb._exec([sys.executable, "-c", "import sys; sys.exit(3)"], 10)
+        self.assertEqual(out.strip(), "hello")
+        text = "\n".join(logs.output)
+        self.assertIn("adb> ", text)
+        self.assertIn("adb< exit=0", text)
+        self.assertIn("'hello'", text)
+        self.assertIn("adb< exit=3", text)
+
+    def test_memory_buffer(self):
+        import logging
+        from wa_sender.logs import MemoryBuffer
+        buf = MemoryBuffer(3)
+        buf.setFormatter(logging.Formatter("%(message)s"))
+        log = logging.getLogger("wa_sender.test_buffer")
+        log.addHandler(buf)
+        log.setLevel(logging.DEBUG)
+        for i in range(5):
+            log.debug("line %d", i)
+        log.removeHandler(buf)
+        self.assertEqual(buf.tail(0), ["line 2", "line 3", "line 4"])
+        self.assertEqual(buf.tail(1), ["line 4"])
 
 
 class DateTests(unittest.TestCase):

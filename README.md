@@ -38,16 +38,22 @@ python -m wa_sender send +972501234567 "Hi!" --skip-days 7
 
 ## Logging / debugging
 
-Every step is logged to the terminal (taps, search results, date headers found,
-scrolls, the decision). Global options go **before** the subcommand:
+Logging is always on and records every adb command (with its output), screen read,
+tap, pause and decision. It goes to:
+
+- the terminal;
+- `logs/wa_sender.log` (rotated at 50 MB, 10 old files kept);
+- memory, last 50 000 lines, readable while it runs:
 
 ```bash
-python -m wa_sender -v --log-file wa.log --debug-dir debug serve
+curl "http://127.0.0.1:8765/logs?lines=300"
 ```
 
-- `-v` adds every screen read, pause and adb command.
-- `--log-file` also writes the log to a file.
-- `--debug-dir` saves the screen layout (`.xml`) and a screenshot (`.png`) whenever a request fails.
+On any failure the screen layout and a screenshot are saved in `logs/debug/`.
+
+Options go **before** the subcommand, e.g. `python -m wa_sender -q serve`:
+`-q` shows only the steps in the terminal (file and `/logs` keep everything),
+`--log-file` and `--debug-dir` change those locations.
 
 ## Configuration
 

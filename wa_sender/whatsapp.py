@@ -249,7 +249,11 @@ class WhatsAppDriver:
         return parse_divider(text, self.today(), self.cfg["words"], self.cfg["date_order"])
 
     def last_exchange_date(self, screen):
-        """Read the open chat. Returns the date of the newest message, or None if there are none."""
+        """Read the open chat. Returns the date of the newest message, or None if there are none.
+
+        Every day's messages start with a date header, so scrolling up always reaches one.
+        Scrolls until it does; if the screen stops changing first, that is a bug and is reported.
+        """
         max_scrolls = self.cfg["max_scrolls"]
         for attempt in range(max_scrolls + 1):
             headers = self._date_headers(screen)
@@ -266,19 +270,24 @@ class WhatsAppDriver:
                 self.log.info("chat has no messages")
                 return None
             if attempt == max_scrolls:
+                self.log.error("still no date header after %d scrolls (safety limit)", max_scrolls)
                 break
             # Messages are visible but their date header is above: scroll up.
             w, h = screen.size
             before = [(n.text, n.desc, n.bounds) for n in screen.nodes]
+            distance = int(h * self.cfg["swipe_fraction"])
+            y1 = int(h * 0.3)
             self.pause()
-            self.log.info("no date header visible, scrolling up (%d/%d)", attempt + 1, max_scrolls)
-            self.adb.swipe(w // 2, int(h * 0.35), w // 2, int(h * 0.75))
+            self.log.info("no date header visible, scrolling up (scroll %d)", attempt + 1)
+            self.adb.swipe(w // 2, y1, w // 2, y1 + distance, self.cfg["swipe_duration_ms"])
             screen = self.screen()
             if [(n.text, n.desc, n.bounds) for n in screen.nodes] == before:
-                self.log.info("screen did not change after scrolling; stopping")
+                self.log.error("screen did not change after scrolling: reached the top of the "
+                               "chat without finding a date header")
                 break
-        raise ui_error("could not find a date header in the chat; nothing sent "
-                       "(run with --verbose / --debug-dir and check the 'date_divider' selector)",
+        raise ui_error("BUG: no date header found in the chat although it has messages; "
+                       "nothing sent. Check the log and the files in debug_dir, and the "
+                       "'date_divider' selector.",
                        reason="last_message_date_not_found")
 
     # ---------- the whole job ----------

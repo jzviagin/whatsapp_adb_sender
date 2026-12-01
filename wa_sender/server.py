@@ -4,8 +4,10 @@ import json
 import logging
 import threading
 import time
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import logs
 from .adb import Adb, AdbError, list_devices
 from .whatsapp import SendError, WhatsAppDriver
 
@@ -74,6 +76,20 @@ def make_handler(config, pool):
 
         def do_GET(self):
             if not self._authorized():
+                return
+            url = urlparse(self.path)
+            if url.path == "/logs":
+                try:
+                    n = int(parse_qs(url.query).get("lines", ["500"])[0])
+                except ValueError:
+                    n = 500
+                text = "\n".join(logs.buffer.tail(n) if logs.buffer else []) + "\n"
+                data = text.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
             if self.path == "/health":
                 return self._reply(200, {"status": "ok"})
@@ -147,6 +163,7 @@ def handle_send(config, pool, body):
 
 
 def serve(config):
+    logs.setup_logging(config)
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
     logger.info("listening on http://%s:%s", config["host"], config["port"])
