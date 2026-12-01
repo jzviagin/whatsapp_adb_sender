@@ -26,8 +26,12 @@ DEFAULT_CONFIG = {
     "poll_interval": 0.5,          # how often the screen is re-read while waiting
     "screen_timeout": 15,          # max wait for an expected screen
     "search_timeout": 8,           # max wait for search results
-    "max_scrolls": 5,              # scrolls up in a chat to find a date header
+    "max_scrolls": 3,              # scrolls up in a chat to find a date header
     "home_attempts": 5,
+
+    "log_level": "INFO",           # DEBUG shows every screen read and pause
+    "log_file": None,              # also write the log to this file
+    "debug_dir": None,             # on failure save screen layout + screenshot here
 
     "text_input": "auto",          # auto | input | adbkeyboard
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",
@@ -54,6 +58,7 @@ DEFAULT_CONFIG = {
         "send_button": [{"id": "{pkg}:id/send"}, {"desc": "^send$"}],
         "date_divider": [{"id": "{pkg}:id/conversation_row_date_divider"}],
         "message_time": [{"id": "{pkg}:id/date"}],
+        "message_text": [{"id": "{pkg}:id/message_text"}],
         "lock_screen": [{"id": "com.android.systemui:id/keyguard_root_view"},
                         {"id": "com.android.systemui:id/notification_panel"},
                         {"id": "com.android.systemui:id/lock_icon"},

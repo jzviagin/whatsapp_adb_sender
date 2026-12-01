@@ -1,13 +1,15 @@
 """Local HTTP API: POST /send, GET /devices, GET /health."""
 
 import json
+import logging
 import threading
 import time
-import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .adb import Adb, AdbError, list_devices
 from .whatsapp import SendError, WhatsAppDriver
+
+logger = logging.getLogger("wa_sender.http")
 
 
 class DevicePool:
@@ -105,16 +107,19 @@ def make_handler(config, pool):
             except (ValueError, UnicodeDecodeError):
                 return self._reply(400, {"status": "error", "detail": "body must be a JSON object"})
 
-            code, result = handle_send(config, pool, body, log=self.log_message)
+            logger.info("POST /send %s", json.dumps(
+                {k: v for k, v in body.items() if k != "message"}, ensure_ascii=False))
+            code, result = handle_send(config, pool, body)
+            logger.info("response %d %s", code, json.dumps(result, ensure_ascii=False))
             self._reply(code, result)
 
         def log_message(self, fmt, *args):
-            print(f"[{self.log_date_time_string()}] {fmt % args}", flush=True)
+            logger.debug("%s %s", self.address_string(), fmt % args)
 
     return Handler
 
 
-def handle_send(config, pool, body, log=print):
+def handle_send(config, pool, body):
     number = body.get("number")
     base = {"number": number}
     serial = None
@@ -124,17 +129,17 @@ def handle_send(config, pool, body, log=print):
             raise SendError(400, "error", "'number' and 'message' are required")
         serial, lock = pool.acquire(body.get("device"))
         base["device"] = serial
-        driver = WhatsAppDriver(Adb(serial, config["adb_path"]), config,
-                                log=lambda m: log("%s", f"[{serial}] {m}"))
+        driver = WhatsAppDriver(Adb(serial, config["adb_path"]), config, serial=serial)
         code, result = driver.send(number, body["message"],
                                    body.get("skip_if_contacted_within_days", 0))
         return code, {**result, **base}
     except SendError as e:
-        return e.http_status, {"status": e.status, "detail": e.detail, **base}
+        return e.http_status, {"status": e.status, **e.extra, "detail": e.detail, **base}
     except AdbError as e:
+        logger.error("adb error: %s", e)
         return 500, {"status": "error", "detail": str(e), **base}
     except Exception as e:  # keep the server alive on unexpected bugs
-        traceback.print_exc()
+        logger.exception("internal error")
         return 500, {"status": "error", "detail": f"internal error: {e}", **base}
     finally:
         if lock:
@@ -144,7 +149,7 @@ def handle_send(config, pool, body, log=print):
 def serve(config):
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
-    print(f"wa-sender listening on http://{config['host']}:{config['port']}", flush=True)
+    logger.info("listening on http://%s:%s", config["host"], config["port"])
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

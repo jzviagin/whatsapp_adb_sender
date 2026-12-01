@@ -2,3 +2,5 @@ __pycache__/
 *.pyc
 screen_dump.xml
 config.json
+debug/
+*.log

@@ -66,7 +66,9 @@ class FakePhone:
 
     def swipe(self, *a):
         self.log.append(("swipe",) + a)
-        if (self.state, "swipe") in self.on_tap:
+        if callable(self.on_tap.get((self.state, "swipe"))):
+            self.on_tap[(self.state, "swipe")](self)
+        elif (self.state, "swipe") in self.on_tap:
             self.state = self.on_tap[(self.state, "swipe")]
 
     def keyevent(self, *keys):
@@ -75,6 +77,9 @@ class FakePhone:
             self.state = self.on_back[self.state]
         if "KEYCODE_DEL" in keys:
             self.entry_text = ""
+
+    def screenshot(self):
+        return b"\x89PNG fake"
 
     def is_package_installed(self, pkg):
         return pkg in self.installed
@@ -262,6 +267,66 @@ class SendFlowTests(unittest.TestCase):
             with self.assertRaises(SendError) as ctx:
                 d.send(*args)
             self.assertEqual(ctx.exception.http_status, 400)
+
+
+class ScrollAndDebugTests(unittest.TestCase):
+    def test_header_found_by_text_when_id_differs(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            node(rid=f"{PKG}:id/some_new_id", text="Yesterday", bounds=(400, 1500, 680, 1540)),
+            node(rid=f"{PKG}:id/message_text", text="Monday", bounds=(50, 1600, 300, 1650)),
+            bubble(1660)])
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["days_ago"]), (409, 1))
+        self.assertFalse(any(e[0] == "swipe" for e in phone.log))
+
+    def test_message_text_is_not_a_header(self):
+        # A message saying "Monday" (left-aligned, message_text) must not count as a date.
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            node(rid=f"{PKG}:id/message_text", text="Monday", bounds=(400, 1600, 680, 1650)),
+            bubble(1660)])
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(ctx.exception.extra["reason"], "last_message_date_not_found")
+
+    def test_stops_when_scrolling_changes_nothing(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(ctx.exception.http_status, 500)
+        self.assertEqual(ctx.exception.extra["reason"], "last_message_date_not_found")
+        self.assertEqual(sum(e[0] == "swipe" for e in phone.log), 1)
+        self.assertEqual(phone.sent, [])
+
+    def test_scroll_limit(self):
+        counter = {"n": 0}
+
+        def scroll(p):
+            counter["n"] += 1          # every scroll shows different messages, never a header
+        phone = make_phone(RESULT_ON_WA, chat_extra=[], on_tap={("chat", "swipe"): scroll},
+                           screens={"chat": lambda p: chat_screen([bubble(500 + counter["n"])])(p)})
+        with self.assertRaises(SendError):
+            make_driver(phone, max_scrolls=3).send("+972501234567", "Hi", 7)
+        self.assertEqual(counter["n"], 3)
+
+    def test_debug_files_saved_on_failure(self):
+        import os
+        import tempfile
+        phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SendError):
+                make_driver(phone, debug_dir=tmp).send("+972501234567", "Hi", 7)
+            files = sorted(os.listdir(tmp))
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].endswith("_last_message_date_not_found.png"))
+        self.assertTrue(files[1].endswith("_last_message_date_not_found.xml"))
+
+    def test_logs_steps(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Yesterday", 1500), bubble(1600)])
+        with self.assertLogs("wa_sender", "INFO") as logs:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        text = "\n".join(logs.output)
+        self.assertIn("date headers on screen: ['Yesterday']", text)
+        self.assertIn("result: skipped", text)
 
 
 class DateTests(unittest.TestCase):

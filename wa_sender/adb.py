@@ -1,7 +1,10 @@
 """Thin wrapper around the `adb` command-line tool."""
 
+import logging
 import shlex
 import subprocess
+
+logger = logging.getLogger("wa_sender.adb")
 
 
 class AdbError(RuntimeError):
@@ -31,6 +34,7 @@ class Adb:
 
     def run(self, *args, timeout=None):
         cmd = [self.adb_path] + (["-s", self.serial] if self.serial else []) + list(args)
+        logger.debug("adb %s", " ".join(cmd[1:])[:300])
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8",
                                   errors="replace", timeout=timeout or self.timeout)
@@ -62,6 +66,14 @@ class Adb:
         if start == -1:
             raise AdbError("uiautomator dump returned no XML")
         return xml[start:]
+
+    def screenshot(self):
+        """PNG bytes of the current screen."""
+        cmd = [self.adb_path] + (["-s", self.serial] if self.serial else []) + ["exec-out", "screencap", "-p"]
+        proc = subprocess.run(cmd, capture_output=True, timeout=self.timeout)
+        if proc.returncode != 0 or not proc.stdout:
+            raise AdbError("screencap failed")
+        return proc.stdout
 
     def tap(self, x, y):
         self.shell("input", "tap", int(x), int(y))

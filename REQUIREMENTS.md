@@ -52,6 +52,7 @@ Returns `{"status": "ok"}`.
 | Expected screen did not appear in time | 504 | `{"status": "timeout", "detail": "..."}` |
 | Bad input | 400 | `{"status": "error", "detail": "..."}` |
 | Unexpected screen / adb failure | 500 | `{"status": "error", "detail": "..."}` |
+| Last message date could not be found / read | 500 | `{"status": "error", "reason": "last_message_date_not_found" \| "last_message_date_unreadable", "detail": "..."}` — nothing is sent |
 
 ## 4. Flow on the phone
 
@@ -71,8 +72,12 @@ the flow works on any screen size/resolution without hard-coded positions.
    a conversation exists and when it was last active:
    - no message bubbles → no previous conversation;
    - otherwise the bottom-most date header ("Today", "Yesterday", weekday name,
-     or a date) is the date of the last exchange; if no header is visible, scroll
-     up until one appears (max N scrolls, configurable);
+     or a date) is the date of the last exchange. Headers are found by the
+     `date_divider` selector, or, if that finds none, by any centred WhatsApp
+     text that reads as a date and is not part of a message;
+   - if no header is visible, scroll up until one appears: at most `max_scrolls`
+     (default 3) scrolls, stopping early when a scroll does not change the screen.
+     Not found → `last_message_date_not_found` error, nothing sent;
    - an unreadable date header → error (never guess).
    If the last exchange is too recent → `skipped` (nothing typed, no draft left).
 7. Tap the message box, type the message, verify it was typed, tap **Send**.
@@ -85,14 +90,25 @@ the flow works on any screen size/resolution without hard-coded positions.
   (configurable `delay_min` / `delay_max`).
 - Reading the screen is not an interaction and polls at a fixed interval.
 
-## 6. Multiple phones
+## 6. Logging and debugging
+
+- Every step is logged to the console with time and phone serial: screens reached,
+  each tap (with what was tapped and where), typing, search results, date headers
+  seen, scrolls, the decision and the HTTP response.
+- `-v` / `--verbose` (or `"log_level": "DEBUG"`): also every screen read with the
+  elements it recognised, every random pause and every adb command.
+- `--log-file FILE` (or `"log_file"`): also write the log to a file.
+- `--debug-dir DIR` (or `"debug_dir"`): on any failure, save the last screen
+  layout (XML) and a screenshot (PNG) there.
+
+## 7. Multiple phones
 
 - Phones are addressed by adb serial (`adb -s <serial>`).
 - Each phone processes one message at a time (per-phone lock); different phones
   work in parallel.
 - No per-device calibration is needed since all positions come from the screen read.
 
-## 7. Text input
+## 8. Text input
 
 - Plain ASCII without newlines: typed with `adb shell input text`.
 - Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
@@ -100,7 +116,7 @@ the flow works on any screen size/resolution without hard-coded positions.
   for typing and restores the previous keyboard afterwards. If it is missing the
   request fails with a clear error before anything is typed.
 
-## 8. Phone prerequisites
+## 9. Phone prerequisites
 
 - USB debugging enabled and the computer authorised.
 - Screen lock disabled or phone unlocked (and "stay awake while charging" recommended).
@@ -108,15 +124,15 @@ the flow works on any screen size/resolution without hard-coded positions.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.
 
-## 9. Configuration
+## 10. Configuration
 
 JSON file (`--config config.json`) merged over defaults: server host/port/token,
-WhatsApp package, delays, timeouts, max scrolls, date words and day/month order,
+WhatsApp package, delays, timeouts, logging, max scrolls, date words and day/month order,
 text input mode and all **screen element selectors** (resource ids / texts /
 content descriptions), so a WhatsApp UI change can be fixed without code changes.
 `python -m wa_sender dump` saves the current screen's elements to help update them.
 
-## 10. Known risks / to verify on a real phone
+## 11. Known risks / to verify on a real phone
 
 - WhatsApp resource ids and labels change between versions → selectors are configurable.
 - Searching for a number that is **not saved in contacts**: recent WhatsApp versions

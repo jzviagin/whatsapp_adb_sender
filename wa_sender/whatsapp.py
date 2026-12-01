@@ -2,6 +2,8 @@
 
 import base64
 import datetime as dt
+import logging
+import os
 import random
 import re
 import time
@@ -9,23 +11,26 @@ import time
 from .dates import parse_divider
 from .ui import Screen
 
+logger = logging.getLogger("wa_sender")
+
 
 class SendError(Exception):
     """A failure that maps to an HTTP status and a response `status` value."""
 
-    def __init__(self, http_status, status, detail):
+    def __init__(self, http_status, status, detail, **extra):
         super().__init__(detail)
         self.http_status = http_status
         self.status = status
         self.detail = detail
+        self.extra = extra        # additional fields for the JSON response
 
 
 def bad_input(detail):
     return SendError(400, "error", detail)
 
 
-def ui_error(detail):
-    return SendError(500, "error", detail)
+def ui_error(detail, **extra):
+    return SendError(500, "error", detail, **extra)
 
 
 def timeout_error(detail):
@@ -47,7 +52,7 @@ def normalize_number(number):
 
 class WhatsAppDriver:
     def __init__(self, adb, config, sleep=time.sleep, monotonic=time.monotonic,
-                 uniform=random.uniform, today=dt.date.today, log=None):
+                 uniform=random.uniform, today=dt.date.today, serial=None):
         self.adb = adb
         self.cfg = config
         self.pkg = config["package"]
@@ -56,16 +61,25 @@ class WhatsAppDriver:
         self.monotonic = monotonic
         self.uniform = uniform
         self.today = today
-        self.log = log or (lambda msg: None)
+        self.log = logging.LoggerAdapter(logger, {"device": serial or "-"})
+        self.last_xml = None
 
     # ---------- low-level helpers ----------
 
     def pause(self):
         """Random human-like wait before every UI interaction."""
-        self.sleep(self.uniform(self.cfg["delay_min"], self.cfg["delay_max"]))
+        seconds = self.uniform(self.cfg["delay_min"], self.cfg["delay_max"])
+        self.log.debug("pause %.2fs", seconds)
+        self.sleep(seconds)
 
     def screen(self):
-        return Screen(self.adb.dump_ui(), self.pkg)
+        self.last_xml = self.adb.dump_ui()
+        screen = Screen(self.last_xml, self.pkg)
+        if self.log.isEnabledFor(logging.DEBUG):
+            found = [name for name, sel in self.sel.items() if screen.find(sel)]
+            self.log.debug("screen read: %d elements, recognised: %s",
+                           len(screen.nodes), ", ".join(found) or "nothing")
+        return screen
 
     def wait_for(self, predicate, timeout, what):
         deadline = self.monotonic() + timeout
@@ -74,16 +88,19 @@ class WhatsAppDriver:
             if predicate(screen):
                 return screen
             if self.monotonic() >= deadline:
+                self.log.warning("timed out after %ss waiting for %s", timeout, what)
                 raise timeout_error(f"timed out waiting for {what}")
             self.sleep(self.cfg["poll_interval"])
 
-    def tap(self, node):
+    def tap(self, node, label=""):
         self.pause()
         x, y = node.center
+        self.log.info("tap %s at (%d, %d)", label or repr(node.text or node.desc or node.rid), x, y)
         self.adb.tap(x, y)
 
     def key(self, *keys):
         self.pause()
+        self.log.info("key %s", " ".join(keys) if len(keys) < 4 else f"{keys[0]} +{len(keys) - 1} more")
         self.adb.keyevent(*keys)
 
     def back(self):
@@ -96,6 +113,7 @@ class WhatsAppDriver:
             if not plain:
                 raise bad_input("text_input=input supports only single-line ASCII text")
             self.pause()
+            self.log.info("type %d characters (adb input)", len(text))
             self.adb.shell("input", "text", text.replace(" ", "%s"))
         else:
             self._type_with_adbkeyboard(text)
@@ -107,6 +125,7 @@ class WhatsAppDriver:
         self.adb.shell("ime", "set", ime)
         try:
             self.pause()
+            self.log.info("type %d characters (ADBKeyboard)", len(text))
             b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
             self.adb.shell("am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64)
         finally:
@@ -138,6 +157,7 @@ class WhatsAppDriver:
             if self._is_locked(screen):
                 raise device_unavailable("phone is locked; unlock it or disable the screen lock")
             if not screen.has_package(self.pkg):
+                self.log.info("launching WhatsApp")
                 self.pause()
                 self.adb.shell("monkey", "-p", self.pkg,
                                "-c", "android.intent.category.LAUNCHER", "1")
@@ -147,25 +167,28 @@ class WhatsAppDriver:
                 if self._is_locked(screen):
                     raise device_unavailable("phone is locked; unlock it or disable the screen lock")
             if screen.first(self.sel["new_chat"]):
+                self.log.info("on the Chats screen")
                 return screen
             tab = screen.first(self.sel["chats_tab"])
             if tab:
                 self.tap(tab)
                 screen = self.screen()
                 if screen.first(self.sel["new_chat"]):
+                    self.log.info("on the Chats screen")
                     return screen
+            self.log.info("not on the Chats screen yet, pressing Back")
             self.back()
         raise ui_error("could not reach the WhatsApp Chats screen")
 
     def find_contact(self, number):
         """From the Chats screen, search the number. Returns (row_node, name) or None."""
         screen = self.screen()
-        self.tap(screen.first(self.sel["new_chat"]))
+        self.tap(screen.first(self.sel["new_chat"]), "New chat")
         screen = self.wait_for(lambda s: s.first(self.sel["search_button"])
                                or s.first(self.sel["search_field"]),
                                self.cfg["screen_timeout"], "the New chat screen")
         if not screen.first(self.sel["search_field"]):
-            self.tap(screen.first(self.sel["search_button"]))
+            self.tap(screen.first(self.sel["search_button"]), "Search")
             screen = self.wait_for(lambda s: s.first(self.sel["search_field"]),
                                    self.cfg["screen_timeout"], "the search box")
         self.type_text(number)
@@ -175,10 +198,14 @@ class WhatsAppDriver:
             screen = self.wait_for(lambda s: self._whatsapp_rows(s) or s.first(self.sel["no_results"]),
                                    self.cfg["search_timeout"], "search results")
         except SendError:
+            self.log.info("no search results")
             return None
         self.sleep(self.cfg["poll_interval"])       # let the list settle, then read again
         screen = self.screen()
         rows = self._whatsapp_rows(screen)
+        all_rows = [n.text for n in screen.find(self.sel["contact_row_name"])]
+        self.log.info("search results: %s; on WhatsApp: %s",
+                      all_rows or "none", [n.text for n in rows] or "none")
         if not rows:
             return None
         return rows[0], rows[0].text
@@ -199,30 +226,95 @@ class WhatsAppDriver:
             result.append(row)
         return result
 
+    def _date_headers(self, screen):
+        """Date header elements in an open chat, top to bottom.
+
+        Uses the `date_divider` selector; if that finds nothing (WhatsApp changed
+        its ids), falls back to any centred WhatsApp text that reads as a date
+        and is not part of a message.
+        """
+        headers = screen.find(self.sel["date_divider"])
+        if not headers:
+            excluded = set(map(id, screen.find(self.sel["message_text"])
+                               + screen.find(self.sel["message_time"])
+                               + screen.find(self.sel["message_entry"])))
+            w, _ = screen.size
+            headers = [n for n in screen.nodes
+                       if n.package == self.pkg and n.text.strip() and id(n) not in excluded
+                       and abs(n.center[0] - w / 2) < w * 0.15
+                       and self._parse_date(n.text) is not None]
+        return sorted(headers, key=lambda n: n.top)
+
+    def _parse_date(self, text):
+        return parse_divider(text, self.today(), self.cfg["words"], self.cfg["date_order"])
+
     def last_exchange_date(self, screen):
         """Read the open chat. Returns the date of the newest message, or None if there are none."""
-        for attempt in range(self.cfg["max_scrolls"] + 1):
-            dividers = sorted(screen.find(self.sel["date_divider"]), key=lambda n: n.top)
-            if dividers:
-                newest = dividers[-1]
-                date = parse_divider(newest.text, self.today(), self.cfg["words"],
-                                     self.cfg["date_order"])
+        max_scrolls = self.cfg["max_scrolls"]
+        for attempt in range(max_scrolls + 1):
+            headers = self._date_headers(screen)
+            self.log.info("date headers on screen: %s", [n.text for n in headers] or "none")
+            if headers:
+                newest = headers[-1]
+                date = self._parse_date(newest.text)
                 if date is None:
                     raise ui_error(f"could not read chat date header {newest.text!r}; "
-                                   "check the phone language / 'words' and 'date_order' config")
+                                   "check the phone language / 'words' and 'date_order' config",
+                                   reason="last_message_date_unreadable")
                 return date
             if attempt == 0 and not screen.find(self.sel["message_time"]):
-                return None                           # chat has no messages
+                self.log.info("chat has no messages")
+                return None
+            if attempt == max_scrolls:
+                break
             # Messages are visible but their date header is above: scroll up.
             w, h = screen.size
+            before = [(n.text, n.desc, n.bounds) for n in screen.nodes]
             self.pause()
+            self.log.info("no date header visible, scrolling up (%d/%d)", attempt + 1, max_scrolls)
             self.adb.swipe(w // 2, int(h * 0.35), w // 2, int(h * 0.75))
             screen = self.screen()
-        raise ui_error("could not find a date header in the chat")
+            if [(n.text, n.desc, n.bounds) for n in screen.nodes] == before:
+                self.log.info("screen did not change after scrolling; stopping")
+                break
+        raise ui_error("could not find a date header in the chat; nothing sent "
+                       "(run with --verbose / --debug-dir and check the 'date_divider' selector)",
+                       reason="last_message_date_not_found")
 
     # ---------- the whole job ----------
 
     def send(self, number, message, skip_if_contacted_within_days=0):
+        try:
+            return self._send(number, message, skip_if_contacted_within_days)
+        except SendError as e:
+            self.log.error("%s: %s", e.status, e.detail)
+            if e.http_status >= 500:
+                self.save_debug(e.extra.get("reason") or e.status)
+            raise
+        except Exception:
+            self.log.exception("unexpected failure")
+            self.save_debug("exception")
+            raise
+
+    def save_debug(self, label):
+        """Save the last screen layout and a screenshot to debug_dir, if configured."""
+        folder = self.cfg.get("debug_dir")
+        if not folder:
+            return
+        try:
+            os.makedirs(folder, exist_ok=True)
+            base = os.path.join(folder, f"{dt.datetime.now():%Y%m%d-%H%M%S}_{label}")
+            if self.last_xml:
+                with open(base + ".xml", "w", encoding="utf-8") as f:
+                    f.write(self.last_xml)
+            png = self.adb.screenshot()
+            with open(base + ".png", "wb") as f:
+                f.write(png)
+            self.log.info("debug files saved: %s.xml / .png", base)
+        except Exception as e:
+            self.log.warning("could not save debug files: %s", e)
+
+    def _send(self, number, message, skip_if_contacted_within_days=0):
         number = normalize_number(number)
         if not isinstance(message, str) or not message.strip():
             raise bad_input("message must be a non-empty string")
@@ -234,24 +326,26 @@ class WhatsAppDriver:
             raise bad_input("skip_if_contacted_within_days must be >= 0")
         self.check_text_input_possible(message)
 
-        self.log(f"opening WhatsApp for {number}")
+        self.log.info("--- sending to %s (skip if contacted within %d days)", number, skip_days)
         self.go_home()
         found = self.find_contact(number)
         if not found:
-            self.log(f"{number} is not on WhatsApp")
+            self.log.info("result: %s is not on WhatsApp", number)
             self.back()
             return 404, {"status": "not_on_whatsapp"}
         row, name = found
-        self.tap(row)
+        self.tap(row, f"contact {name!r}")
         chat = self.wait_for(lambda s: s.first(self.sel["message_entry"]),
                              self.cfg["screen_timeout"], "the chat to open")
+        self.log.info("chat with %r is open", name)
 
         if skip_days > 0:
             last = self.last_exchange_date(chat)
             if last is not None:
                 days_ago = (self.today() - last).days
+                self.log.info("last message: %s (%d day(s) ago)", last.isoformat(), days_ago)
                 if days_ago < skip_days:
-                    self.log(f"skipping {number}: last message {days_ago} day(s) ago")
+                    self.log.info("result: skipped, last message %d day(s) ago < %d", days_ago, skip_days)
                     return 409, {"status": "skipped", "reason": "recent_conversation",
                                  "contact_name": name,
                                  "last_message_date": last.isoformat(), "days_ago": days_ago}
@@ -260,7 +354,7 @@ class WhatsAppDriver:
         entry = chat.first(self.sel["message_entry"])
         if entry is None:
             raise ui_error("message box not found in the chat")
-        self.tap(entry)
+        self.tap(entry, "message box")
         self.type_text(message)
 
         chat = self.screen()
@@ -274,12 +368,12 @@ class WhatsAppDriver:
         if send_button is None:
             self._clear_entry(len(message) + len(typed))
             raise ui_error("send button not found; nothing sent")
-        self.tap(send_button)
+        self.tap(send_button, "Send")
 
         self.wait_for(lambda s: (lambda e: e is not None and e.text.strip() != typed.strip())(
                           s.first(self.sel["message_entry"])),
                       self.cfg["screen_timeout"], "the message to be sent")
-        self.log(f"sent to {number} ({name})")
+        self.log.info("result: sent to %s (%s)", number, name)
         return 200, {"status": "sent", "contact_name": name}
 
     def _clear_entry(self, count):

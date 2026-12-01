@@ -36,6 +36,19 @@ One-off send without the server:
 python -m wa_sender send +972501234567 "Hi!" --skip-days 7
 ```
 
+## Logging / debugging
+
+Every step is logged to the terminal (taps, search results, date headers found,
+scrolls, the decision). Global options go **before** the subcommand:
+
+```bash
+python -m wa_sender -v --log-file wa.log --debug-dir debug serve
+```
+
+- `-v` adds every screen read, pause and adb command.
+- `--log-file` also writes the log to a file.
+- `--debug-dir` saves the screen layout (`.xml`) and a screenshot (`.png`) whenever a request fails.
+
 ## Configuration
 
 Pass `--config config.json` (before the subcommand) to override any default from
@@ -73,4 +86,4 @@ python -m unittest
 ```
 
 The tests run the whole flow against a simulated phone. Selectors and screen
-details still need to be checked on a real phone (REQUIREMENTS.md §10).
+details still need to be checked on a real phone (REQUIREMENTS.md §11).
