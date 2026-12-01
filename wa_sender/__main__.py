@@ -6,18 +6,29 @@ import sys
 
 from .adb import Adb, list_devices
 from .config import load_config
-from .server import DevicePool, handle_send, serve
+from .logs import setup_logging
+from .server import DevicePool, DeviceSelectionError, handle_send, resolve_devices, serve
 from .ui import Screen
 
 
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wa_sender", description="Send WhatsApp messages from an Android phone via adb")
     p.add_argument("--config", help="JSON config file (overrides defaults)")
+    p.add_argument("-q", "--quiet", action="store_true",
+                   help="console shows steps only (the log file and GET /logs still get everything)")
+    p.add_argument("--log-file", help="log file (default logs/wa_sender.log, rotated)")
+    p.add_argument("--debug-dir", help="on failure, save the screen layout and a screenshot here")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the HTTP API")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
+    s.add_argument("--device", action="append", dest="devices", metavar="SERIAL",
+                   help="phone this server uses and keeps awake (repeat for several); "
+                        "default: the only connected phone")
+    s.add_argument("--cors-origin", action="append", dest="cors_origins", metavar="ORIGIN",
+                   help="browser origin allowed to call the API, e.g. http://localhost:3000 "
+                        "or safari-web-extension://<id> (repeatable)")
 
     s = sub.add_parser("send", help="send one message now (no server)")
     s.add_argument("number")
@@ -33,18 +44,39 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     cfg = load_config(args.config)
+    if args.quiet:
+        cfg["console_level"] = "INFO"
+    if args.log_file:
+        cfg["log_file"] = args.log_file
+    if args.debug_dir:
+        cfg["debug_dir"] = args.debug_dir
+    setup_logging(cfg)
 
     if args.cmd == "serve":
         if args.host:
             cfg["host"] = args.host
         if args.port:
             cfg["port"] = args.port
+        if args.devices:
+            cfg["devices"] = args.devices
+        if args.cors_origins:
+            cfg["cors_origins"] = args.cors_origins
+        try:
+            resolve_devices(cfg)
+        except DeviceSelectionError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         serve(cfg)
     elif args.cmd == "send":
+        if not args.device:
+            try:
+                resolve_devices(cfg)
+            except DeviceSelectionError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
         body = {"number": args.number, "message": args.message,
                 "skip_if_contacted_within_days": args.skip_days, "device": args.device}
-        code, result = handle_send(cfg, DevicePool(cfg), body,
-                                   log=lambda fmt, *a: print(fmt % a, file=sys.stderr))
+        code, result = handle_send(cfg, DevicePool(cfg), body)
         print(json.dumps({"http_status": code, **result}, ensure_ascii=False, indent=2))
         return 0 if code == 200 else 1
     elif args.cmd == "devices":

@@ -66,7 +66,9 @@ class FakePhone:
 
     def swipe(self, *a):
         self.log.append(("swipe",) + a)
-        if (self.state, "swipe") in self.on_tap:
+        if callable(self.on_tap.get((self.state, "swipe"))):
+            self.on_tap[(self.state, "swipe")](self)
+        elif (self.state, "swipe") in self.on_tap:
             self.state = self.on_tap[(self.state, "swipe")]
 
     def keyevent(self, *keys):
@@ -75,6 +77,9 @@ class FakePhone:
             self.state = self.on_back[self.state]
         if "KEYCODE_DEL" in keys:
             self.entry_text = ""
+
+    def screenshot(self):
+        return b"\x89PNG fake"
 
     def is_package_installed(self, pkg):
         return pkg in self.installed
@@ -152,6 +157,7 @@ class FakeClock:
 
 def make_driver(phone, **cfg_over):
     cfg = load_config()
+    cfg["debug_dir"] = None
     cfg.update(cfg_over)
     clock = FakeClock()
     pauses = []
@@ -262,6 +268,115 @@ class SendFlowTests(unittest.TestCase):
             with self.assertRaises(SendError) as ctx:
                 d.send(*args)
             self.assertEqual(ctx.exception.http_status, 400)
+
+
+class ScrollAndDebugTests(unittest.TestCase):
+    def test_header_found_by_text_when_id_differs(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            node(rid=f"{PKG}:id/some_new_id", text="Yesterday", bounds=(400, 1500, 680, 1540)),
+            node(rid=f"{PKG}:id/message_text", text="Monday", bounds=(50, 1600, 300, 1650)),
+            bubble(1660)])
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["days_ago"]), (409, 1))
+        self.assertFalse(any(e[0] == "swipe" for e in phone.log))
+
+    def test_message_text_is_not_a_header(self):
+        # A message saying "Monday" (left-aligned, message_text) must not count as a date.
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            node(rid=f"{PKG}:id/message_text", text="Monday", bounds=(400, 1600, 680, 1650)),
+            bubble(1660)])
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(ctx.exception.extra["reason"], "last_message_date_not_found")
+
+    def test_stops_when_scrolling_changes_nothing(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(ctx.exception.http_status, 500)
+        self.assertEqual(ctx.exception.extra["reason"], "last_message_date_not_found")
+        self.assertEqual(sum(e[0] == "swipe" for e in phone.log), 1)
+        self.assertEqual(phone.sent, [])
+
+    def test_scroll_limit(self):
+        counter = {"n": 0}
+
+        def scroll(p):
+            counter["n"] += 1          # every scroll shows different messages, never a header
+        phone = make_phone(RESULT_ON_WA, chat_extra=[], on_tap={("chat", "swipe"): scroll},
+                           screens={"chat": lambda p: chat_screen([bubble(500 + counter["n"])])(p)})
+        with self.assertRaises(SendError):
+            make_driver(phone, max_scrolls=3).send("+972501234567", "Hi", 7)
+        self.assertEqual(counter["n"], 3)
+
+    def test_keeps_scrolling_until_header(self):
+        counter = {"n": 0}
+
+        def scroll(p):
+            counter["n"] += 1
+
+        def chat(p):
+            extra = [bubble(500 + counter["n"])]
+            if counter["n"] >= 12:             # header only appears after 12 scrolls
+                extra.append(divider("Saturday", 300))
+            return chat_screen(extra)(p)
+        phone = make_phone(RESULT_ON_WA, on_tap={("chat", "swipe"): scroll}, screens={"chat": chat})
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["last_message_date"]), (409, "2026-11-28"))
+        self.assertEqual(counter["n"], 12)
+        swipes = [e for e in phone.log if e[0] == "swipe"]
+        self.assertTrue(all(e[-1] == 1000 for e in swipes))          # slow swipes
+        self.assertTrue(all(e[4] - e[2] < 2400 * 0.5 for e in swipes))  # < half a screen each
+
+    def test_debug_files_saved_on_failure(self):
+        import os
+        import tempfile
+        phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SendError):
+                make_driver(phone, debug_dir=tmp).send("+972501234567", "Hi", 7)
+            files = sorted(os.listdir(tmp))
+        self.assertEqual(len(files), 2)
+        self.assertTrue(files[0].endswith("_last_message_date_not_found.png"))
+        self.assertTrue(files[1].endswith("_last_message_date_not_found.xml"))
+
+    def test_logs_steps(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Yesterday", 1500), bubble(1600)])
+        with self.assertLogs("wa_sender", "INFO") as logs:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        text = "\n".join(logs.output)
+        self.assertIn("date headers on screen: ['Yesterday']", text)
+        self.assertIn("result: skipped", text)
+
+
+class LoggingTests(unittest.TestCase):
+    def test_every_adb_call_is_logged(self):
+        import sys
+        from wa_sender import adb
+        with self.assertLogs("wa_sender.adb", "DEBUG") as logs:
+            out = adb._exec([sys.executable, "-c", "print('hello')"], 10, device="PHONE1")
+            with self.assertRaises(adb.AdbError):
+                adb._exec([sys.executable, "-c", "import sys; sys.exit(3)"], 10)
+        self.assertEqual(out.strip(), "hello")
+        text = "\n".join(logs.output)
+        self.assertIn("adb> ", text)
+        self.assertIn("adb< exit=0", text)
+        self.assertIn("'hello'", text)
+        self.assertIn("adb< exit=3", text)
+
+    def test_memory_buffer(self):
+        import logging
+        from wa_sender.logs import MemoryBuffer
+        buf = MemoryBuffer(3)
+        buf.setFormatter(logging.Formatter("%(message)s"))
+        log = logging.getLogger("wa_sender.test_buffer")
+        log.addHandler(buf)
+        log.setLevel(logging.DEBUG)
+        for i in range(5):
+            log.debug("line %d", i)
+        log.removeHandler(buf)
+        self.assertEqual(buf.tail(0), ["line 2", "line 3", "line 4"])
+        self.assertEqual(buf.tail(1), ["line 4"])
 
 
 class DateTests(unittest.TestCase):

@@ -15,6 +15,10 @@ driven over `adb`, triggered by a local HTTP request.
 
 - Local HTTP server, default bind `127.0.0.1:8765` (configurable).
 - Optional bearer token (`Authorization: Bearer <token>`) when configured.
+- Browser access (CORS): all origins are allowed by default (`"cors_origins": ["*"]`);
+  preflight `OPTIONS` is answered (incl. Private Network Access). Optionally restrict
+  with `serve --cors-origin ORIGIN` (repeatable, trailing `*` = prefix); requests with
+  any other `Origin` header then get 403.
 
 ### `POST /send`
 
@@ -32,11 +36,14 @@ driven over `adb`, triggered by a local HTTP request.
 | `number` | yes | Phone number. Spaces, dashes, dots and parentheses are stripped; must then be an optional `+` followed by 6–15 digits. It is typed into WhatsApp's search box as given. |
 | `message` | yes | Text to send (non-empty). |
 | `skip_if_contacted_within_days` | no | If > 0 and the chat's most recent message (either direction) is less than this many days old, do **not** send. `days_ago` is counted in calendar days (today = 0), skip when `days_ago < N`. So `1` = skip if there was a message today; `7` = today or the previous 6 days. Missing / 0 = never skip. |
-| `device` | no | adb serial of the phone to use. If omitted, the first free connected phone is used. |
+| `device` | no | adb serial of the phone to use for this request only; may be any connected phone. If omitted, a free one of the server's phones (§8) is used. |
 
 ### `GET /devices`
 Lists connected phones, their adb state, whether WhatsApp is installed and whether
 the phone is currently busy.
+
+### `GET /logs?lines=N`
+Returns the last N log lines (default 500, 0 = whole buffer) as plain text.
 
 ### `GET /health`
 Returns `{"status": "ok"}`.
@@ -52,6 +59,7 @@ Returns `{"status": "ok"}`.
 | Expected screen did not appear in time | 504 | `{"status": "timeout", "detail": "..."}` |
 | Bad input | 400 | `{"status": "error", "detail": "..."}` |
 | Unexpected screen / adb failure | 500 | `{"status": "error", "detail": "..."}` |
+| Last message date could not be found / read | 500 | `{"status": "error", "reason": "last_message_date_not_found" \| "last_message_date_unreadable", "detail": "..."}` — nothing is sent |
 
 ## 4. Flow on the phone
 
@@ -71,8 +79,15 @@ the flow works on any screen size/resolution without hard-coded positions.
    a conversation exists and when it was last active:
    - no message bubbles → no previous conversation;
    - otherwise the bottom-most date header ("Today", "Yesterday", weekday name,
-     or a date) is the date of the last exchange; if no header is visible, scroll
-     up until one appears (max N scrolls, configurable);
+     or a date) is the date of the last exchange. Headers are found by the
+     `date_divider` selector, or, if that finds none, by any centred WhatsApp
+     text that reads as a date and is not part of a message;
+   - every day's messages start with a date header, so if none is visible, keep
+     scrolling up until one appears. Swipes are slow and under half a screen so
+     the list never flings past a header. If a scroll no longer changes the screen
+     (top of chat) without a header, that is a bug → `last_message_date_not_found`
+     error, nothing sent. `max_scrolls` (default 100) is only a safety net against
+     an endless loop;
    - an unreadable date header → error (never guess).
    If the last exchange is too recent → `skipped` (nothing typed, no draft left).
 7. Tap the message box, type the message, verify it was typed, tap **Send**.
@@ -85,14 +100,55 @@ the flow works on any screen size/resolution without hard-coded positions.
   (configurable `delay_min` / `delay_max`).
 - Reading the screen is not an interaction and polls at a fixed interval.
 
-## 6. Multiple phones
+## 6. Logging and debugging
+
+- Logging is **always on** and records everything: every adb command (with exit
+  code, duration and output), every screen read and what was recognised on it,
+  every tap (what and where), typing, pause, search result, date header, scroll,
+  decision and HTTP request/response. Lines carry a millisecond timestamp and the
+  phone serial.
+- Destinations, all at full detail:
+  - console (`-q` / `"console_level": "INFO"` hides the adb/screen detail on the console only);
+  - rotating file `logs/wa_sender.log` (50 MB × 10 files; `--log-file`, `log_file_*` config);
+  - in-memory buffer of the last 50 000 lines, served at `GET /logs?lines=N`.
+- On any failure the last screen layout (XML) and a screenshot (PNG) are saved
+  to `logs/debug/` (`--debug-dir` / `"debug_dir"`; `null` turns it off).
+
+## 7. Keeping phones awake
+
+- While the server runs (`"keep_awake": true`, default), each of the **server's phones**
+  (§8, chosen at startup) is kept
+  awake: "Stay awake while charging" on (`svc power stayon true`) and the screen
+  timeout set to the maximum (works without charging, e.g. adb over Wi-Fi).
+- Every `keep_awake_interval` (30 s) the server checks each phone; if its screen is off
+  and it is not in the middle of a send, it is woken. A server phone that connects
+  later is picked up automatically. Phones used only via a request's `device`
+  override are not kept awake (each send still wakes the screen at its start).
+- Each setting is applied on its own: if the phone blocks one (`WRITE_SETTINGS`
+  SecurityException, e.g. ColorOS-based OnePlus/OPPO/Realme without "Disable
+  permission monitoring", or Xiaomi without "USB debugging (Security settings)"), the other is still applied, one clear warning is logged with
+  the fix, and it is not retried every interval (only when the phone reconnects).
+- The original values are saved to `logs/keep_awake_state.json` before being changed;
+  only settings that were actually changed are restored: when the server stops
+  (Ctrl+C or SIGTERM) for every connected phone, and at startup for connected phones
+  that are no longer server phones (left over from an earlier run). Phones not
+  connected at that moment keep their saved values until a later run.
+- This does not unlock a phone: the screen lock must still be disabled.
+
+## 8. Multiple phones
 
 - Phones are addressed by adb serial (`adb -s <serial>`).
+- The **server's phones** are decided when the server starts:
+  `serve --device SERIAL` (repeatable) or `"devices"` in the config. If none is given
+  and exactly one phone is connected, that one is used; with zero or several connected
+  phones the server refuses to start and lists the connected serials.
+- Requests use the server's phones by default (first free one) and may override with
+  `device` (any connected phone, for that request only).
 - Each phone processes one message at a time (per-phone lock); different phones
   work in parallel.
 - No per-device calibration is needed since all positions come from the screen read.
 
-## 7. Text input
+## 9. Text input
 
 - Plain ASCII without newlines: typed with `adb shell input text`.
 - Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
@@ -100,23 +156,27 @@ the flow works on any screen size/resolution without hard-coded positions.
   for typing and restores the previous keyboard afterwards. If it is missing the
   request fails with a clear error before anything is typed.
 
-## 8. Phone prerequisites
+## 10. Phone prerequisites
 
 - USB debugging enabled and the computer authorised.
-- Screen lock disabled or phone unlocked (and "stay awake while charging" recommended).
+- Screen lock disabled (the server keeps the screen on, but cannot unlock it).
+- So adb may change the screen timeout: OnePlus/OPPO/Realme (ColorOS-based) enable
+  Developer options > "Disable permission monitoring"; Xiaomi/Redmi/POCO enable
+  Developer options > "USB debugging (Security settings)". Otherwise turn on
+  Developer options > "Stay awake" and pick the longest screen timeout by hand.
 - WhatsApp logged in.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.
 
-## 9. Configuration
+## 11. Configuration
 
 JSON file (`--config config.json`) merged over defaults: server host/port/token,
-WhatsApp package, delays, timeouts, max scrolls, date words and day/month order,
+WhatsApp package, delays, timeouts, logging, max scrolls, date words and day/month order,
 text input mode and all **screen element selectors** (resource ids / texts /
 content descriptions), so a WhatsApp UI change can be fixed without code changes.
 `python -m wa_sender dump` saves the current screen's elements to help update them.
 
-## 10. Known risks / to verify on a real phone
+## 12. Known risks / to verify on a real phone
 
 - WhatsApp resource ids and labels change between versions → selectors are configurable.
 - Searching for a number that is **not saved in contacts**: recent WhatsApp versions

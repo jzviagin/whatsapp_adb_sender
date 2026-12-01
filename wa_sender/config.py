@@ -16,8 +16,10 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
     "token": None,                 # bearer token required when set
+    "cors_origins": ["*"],         # browser origins allowed to call the API; "*" = any.
+                                   # Restrict with serve --cors-origin ORIGIN (e.g. 'safari-web-extension://*')
     "adb_path": "adb",
-    "devices": [],                 # restrict to these serials; empty = all connected
+    "devices": [],                 # server's phones (serve --device); empty = the only connected one
     "device_wait_seconds": 60,     # how long a request waits for a free phone
 
     "package": "com.whatsapp",
@@ -26,8 +28,27 @@ DEFAULT_CONFIG = {
     "poll_interval": 0.5,          # how often the screen is re-read while waiting
     "screen_timeout": 15,          # max wait for an expected screen
     "search_timeout": 8,           # max wait for search results
-    "max_scrolls": 5,              # scrolls up in a chat to find a date header
+    # Scrolling up in a chat to find the newest date header. It keeps scrolling until a
+    # header appears; it stops early only if the screen stops changing (top of the chat,
+    # which would be a bug). max_scrolls is just a safety net against an endless loop.
+    "max_scrolls": 100,
+    "swipe_duration_ms": 1000,     # slow swipe, so the list does not fling past a header
+    "swipe_fraction": 0.4,         # scroll ~40% of the screen height per swipe
     "home_attempts": 5,
+
+    # Logging is always on: everything (every adb call, screen read, tap, pause...) goes
+    # to the console, a rotating log file and an in-memory buffer served at GET /logs.
+    "console_level": "DEBUG",      # INFO hides adb calls / screen reads on the console only
+    "log_file": "logs/wa_sender.log",
+    "log_file_max_mb": 50,         # rotate at 50 MB ...
+    "log_file_backups": 10,        # ... keeping 10 old files (~550 MB in total)
+    "log_buffer_lines": 50000,     # lines kept in memory for GET /logs
+    "debug_dir": "logs/debug",     # on failure save screen layout + screenshot here (null = off)
+
+    # While the server runs, keep phones' screens on (settings restored on stop).
+    "keep_awake": True,
+    "keep_awake_interval": 30,     # seconds between checks / wake-ups
+    "keep_awake_state_file": "logs/keep_awake_state.json",   # original settings, for restore
 
     "text_input": "auto",          # auto | input | adbkeyboard
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",
@@ -54,6 +75,7 @@ DEFAULT_CONFIG = {
         "send_button": [{"id": "{pkg}:id/send"}, {"desc": "^send$"}],
         "date_divider": [{"id": "{pkg}:id/conversation_row_date_divider"}],
         "message_time": [{"id": "{pkg}:id/date"}],
+        "message_text": [{"id": "{pkg}:id/message_text"}],
         "lock_screen": [{"id": "com.android.systemui:id/keyguard_root_view"},
                         {"id": "com.android.systemui:id/notification_panel"},
                         {"id": "com.android.systemui:id/lock_icon"},

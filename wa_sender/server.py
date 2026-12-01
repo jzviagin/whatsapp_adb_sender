@@ -1,17 +1,55 @@
 """Local HTTP API: POST /send, GET /devices, GET /health."""
 
 import json
+import logging
+import signal
 import threading
 import time
-import traceback
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from . import logs
 from .adb import Adb, AdbError, list_devices
+from .keepawake import KeepAwake
 from .whatsapp import SendError, WhatsAppDriver
+
+logger = logging.getLogger("wa_sender.http")
+
+
+class DeviceSelectionError(Exception):
+    pass
+
+
+def resolve_devices(config):
+    """Decide at startup which phone(s) the server uses by default (config["devices"]).
+
+    Given explicitly (--device / config) -> used as is. Otherwise exactly one connected
+    phone is required, and it is chosen; zero or several connected phones is an error.
+    """
+    connected = [s for s, state in list_devices(config["adb_path"]) if state == "device"]
+    if config["devices"]:
+        missing = [d for d in config["devices"] if d not in connected]
+        if missing:
+            logger.warning("selected phone(s) not connected yet: %s (connected: %s)",
+                           ", ".join(missing), ", ".join(connected) or "none")
+    elif len(connected) == 1:
+        config["devices"] = connected
+        logger.info("one phone connected, using it: %s", connected[0])
+    elif not connected:
+        raise DeviceSelectionError("no phone connected; connect one or choose with --device SERIAL")
+    else:
+        raise DeviceSelectionError("several phones connected (%s); choose with --device SERIAL "
+                                   "(can be given more than once)" % ", ".join(connected))
+    logger.info("server phone(s): %s", ", ".join(config["devices"]))
+    return config["devices"]
 
 
 class DevicePool:
-    """Hands out one phone per request; each phone does one job at a time."""
+    """Hands out one phone per request; each phone does one job at a time.
+
+    The server's phones (config["devices"]) are used by default and kept awake.
+    A request may name any other connected phone with "device".
+    """
 
     def __init__(self, config):
         self.cfg = config
@@ -22,11 +60,13 @@ class DevicePool:
         with self._guard:
             return self._locks.setdefault(serial, threading.Lock())
 
+    def connected(self):
+        """All phones adb can use right now."""
+        return [s for s, state in list_devices(self.cfg["adb_path"]) if state == "device"]
+
     def online(self):
-        devices = [s for s, state in list_devices(self.cfg["adb_path"]) if state == "device"]
-        if self.cfg["devices"]:
-            devices = [s for s in devices if s in self.cfg["devices"]]
-        return devices
+        """The server's own phones that are connected right now."""
+        return [s for s in self.connected() if s in self.cfg["devices"]]
 
     def busy(self, serial):
         return self._lock(serial).locked()
@@ -35,12 +75,16 @@ class DevicePool:
         """Return (serial, lock) of a free phone, waiting up to device_wait_seconds."""
         deadline = time.monotonic() + self.cfg["device_wait_seconds"]
         while True:
-            online = self.online()
-            if wanted and wanted not in online:
-                raise SendError(503, "device_unavailable", f"phone {wanted} is not connected")
-            if not online:
-                raise SendError(503, "device_unavailable", "no phone connected")
-            for serial in ([wanted] if wanted else online):
+            if wanted:
+                if wanted not in self.connected():
+                    raise SendError(503, "device_unavailable", f"phone {wanted} is not connected")
+                candidates = [wanted]
+            else:
+                candidates = self.online()
+                if not candidates:
+                    raise SendError(503, "device_unavailable", "the server's phone(s) %s not connected"
+                                    % ", ".join(self.cfg["devices"]))
+            for serial in candidates:
                 lock = self._lock(serial)
                 if lock.acquire(blocking=False):
                     return serial, lock
@@ -49,17 +93,70 @@ class DevicePool:
             time.sleep(0.3)
 
 
+def origin_allowed(config, origin):
+    """Exact origins, "*" for any, or a prefix ending in "*" (e.g. safari-web-extension://*)."""
+    for allowed in config.get("cors_origins") or []:
+        if allowed == "*" or allowed == origin:
+            return True
+        if allowed.endswith("*") and origin.startswith(allowed[:-1]):
+            return True
+    return False
+
+
 def make_handler(config, pool):
     class Handler(BaseHTTPRequestHandler):
         server_version = "wa-sender/1.0"
 
-        def _reply(self, code, body):
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        def _cors_headers(self):
+            origin = self.headers.get("Origin")
+            if origin and origin_allowed(config, origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+
+        def _send(self, code, data, content_type):
             self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            self._cors_headers()
             self.end_headers()
             self.wfile.write(data)
+
+        def _reply(self, code, body):
+            self._send(code, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+
+        def _origin_ok(self):
+            """Browsers send Origin on cross-site requests: only allowed origins may call us.
+
+            Without this, any web page could POST to /send (e.g. as text/plain, which
+            needs no preflight) and send messages from the phone.
+            """
+            origin = self.headers.get("Origin")
+            if origin is None or origin_allowed(config, origin):
+                return True
+            suggestion = origin
+            if origin.startswith(("safari-web-extension://", "chrome-extension://", "moz-extension://")):
+                # Safari gives extensions a new random id on every launch: allow the scheme.
+                suggestion = origin.split("://")[0] + "://*"
+            logger.warning("rejected %s %s from browser origin %r; to allow it restart the "
+                           "server with:  --cors-origin '%s'", self.command, self.path, origin, suggestion)
+            self._reply(403, {"status": "error", "detail": f"origin {origin} not allowed"})
+            return False
+
+        def do_OPTIONS(self):
+            if not self._origin_ok():
+                return
+            self.send_response(204)
+            self._cors_headers()
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers",
+                             self.headers.get("Access-Control-Request-Headers")
+                             or "Content-Type, Authorization")
+            if self.headers.get("Access-Control-Request-Private-Network") == "true":
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _authorized(self):
             token = config.get("token")
@@ -71,15 +168,24 @@ def make_handler(config, pool):
             return False
 
         def do_GET(self):
-            if not self._authorized():
+            if not self._origin_ok() or not self._authorized():
                 return
+            url = urlparse(self.path)
+            if url.path == "/logs":
+                try:
+                    n = int(parse_qs(url.query).get("lines", ["500"])[0])
+                except ValueError:
+                    n = 500
+                text = "\n".join(logs.buffer.tail(n) if logs.buffer else []) + "\n"
+                return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
             if self.path == "/health":
                 return self._reply(200, {"status": "ok"})
             if self.path == "/devices":
                 try:
                     devices = []
                     for serial, state in list_devices(config["adb_path"]):
-                        item = {"serial": serial, "state": state, "busy": pool.busy(serial)}
+                        item = {"serial": serial, "state": state, "busy": pool.busy(serial),
+                                "server_device": serial in config["devices"]}
                         if state == "device":
                             try:
                                 item["whatsapp_installed"] = Adb(serial, config["adb_path"]) \
@@ -93,7 +199,7 @@ def make_handler(config, pool):
             self._reply(404, {"status": "error", "detail": "not found"})
 
         def do_POST(self):
-            if not self._authorized():
+            if not self._origin_ok() or not self._authorized():
                 return
             if self.path != "/send":
                 return self._reply(404, {"status": "error", "detail": "not found"})
@@ -105,16 +211,19 @@ def make_handler(config, pool):
             except (ValueError, UnicodeDecodeError):
                 return self._reply(400, {"status": "error", "detail": "body must be a JSON object"})
 
-            code, result = handle_send(config, pool, body, log=self.log_message)
+            logger.info("POST /send %s", json.dumps(
+                {k: v for k, v in body.items() if k != "message"}, ensure_ascii=False))
+            code, result = handle_send(config, pool, body)
+            logger.info("response %d %s", code, json.dumps(result, ensure_ascii=False))
             self._reply(code, result)
 
         def log_message(self, fmt, *args):
-            print(f"[{self.log_date_time_string()}] {fmt % args}", flush=True)
+            logger.debug("%s %s", self.address_string(), fmt % args)
 
     return Handler
 
 
-def handle_send(config, pool, body, log=print):
+def handle_send(config, pool, body):
     number = body.get("number")
     base = {"number": number}
     serial = None
@@ -124,17 +233,17 @@ def handle_send(config, pool, body, log=print):
             raise SendError(400, "error", "'number' and 'message' are required")
         serial, lock = pool.acquire(body.get("device"))
         base["device"] = serial
-        driver = WhatsAppDriver(Adb(serial, config["adb_path"]), config,
-                                log=lambda m: log("%s", f"[{serial}] {m}"))
+        driver = WhatsAppDriver(Adb(serial, config["adb_path"]), config, serial=serial)
         code, result = driver.send(number, body["message"],
                                    body.get("skip_if_contacted_within_days", 0))
         return code, {**result, **base}
     except SendError as e:
-        return e.http_status, {"status": e.status, "detail": e.detail, **base}
+        return e.http_status, {"status": e.status, **e.extra, "detail": e.detail, **base}
     except AdbError as e:
+        logger.error("adb error: %s", e)
         return 500, {"status": "error", "detail": str(e), **base}
     except Exception as e:  # keep the server alive on unexpected bugs
-        traceback.print_exc()
+        logger.exception("internal error")
         return 500, {"status": "error", "detail": f"internal error: {e}", **base}
     finally:
         if lock:
@@ -142,12 +251,26 @@ def handle_send(config, pool, body, log=print):
 
 
 def serve(config):
+    logs.setup_logging(config)
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
-    print(f"wa-sender listening on http://{config['host']}:{config['port']}", flush=True)
+    logger.info("listening on http://%s:%s", config["host"], config["port"])
+    logger.info("browser origins allowed: %s", ", ".join(config.get("cors_origins") or []) or "none")
+
+    def _terminate(signum, frame):
+        raise KeyboardInterrupt
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _terminate)   # restore phone settings on `kill` too
+
+    keep_awake = KeepAwake(config, pool) if config["keep_awake"] else None
+    if keep_awake:
+        keep_awake.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        pass
+        logger.info("stopping")
     finally:
         httpd.server_close()
+        if keep_awake:
+            keep_awake.stop()
+        logger.info("stopped")

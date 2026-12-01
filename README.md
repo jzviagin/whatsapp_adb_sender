@@ -1,7 +1,7 @@
 # WhatsApp ADB Sender
 
 Sends one WhatsApp message per HTTP request from a real Android phone, driven over adb.
-Full behaviour is specified in [REQUIREMENTS.md](REQUIREMENTS.md).
+Full behaviour is specified in [REQUIREMENTS.md](REQUIREMENTS.md); the short API reference is [API.md](API.md).
 
 ## Setup
 
@@ -23,6 +23,22 @@ Run these from the repository folder.
 python -m wa_sender serve
 ```
 
+If several phones are connected, choose the server's phone (repeat `--device` for more);
+only these are used by default and kept awake:
+
+```bash
+python -m wa_sender serve --device R58M123ABC
+```
+
+A request can still use any other connected phone with `"device": "<serial>"`.
+
+Web pages and browser extensions can call the API out of the box (all origins allowed).
+To restrict it, e.g. to Safari extensions only:
+
+```bash
+python -m wa_sender serve --device R58M123ABC --cors-origin 'safari-web-extension://*'
+```
+
 ```bash
 curl -X POST localhost:8765/send -H 'Content-Type: application/json' -d '{"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7}'
 ```
@@ -35,6 +51,37 @@ One-off send without the server:
 ```bash
 python -m wa_sender send +972501234567 "Hi!" --skip-days 7
 ```
+
+## Logging / debugging
+
+Logging is always on and records every adb command (with its output), screen read,
+tap, pause and decision. It goes to:
+
+- the terminal;
+- `logs/wa_sender.log` (rotated at 50 MB, 10 old files kept);
+- memory, last 50 000 lines, readable while it runs:
+
+```bash
+curl "http://127.0.0.1:8765/logs?lines=300"
+```
+
+On any failure the screen layout and a screenshot are saved in `logs/debug/`.
+
+Options go **before** the subcommand, e.g. `python -m wa_sender -q serve`:
+`-q` shows only the steps in the terminal (file and `/logs` keep everything),
+`--log-file` and `--debug-dir` change those locations.
+
+## Keeping phones awake
+
+While the server runs it keeps its phone(s) — the ones chosen at startup — screen on (and wakes it if it
+turns off), then restores the phones' original screen settings when you stop it
+with Ctrl+C. Turn off with `"keep_awake": false` in the config.
+
+Some phones block adb from changing the screen timeout (the log says so):
+
+- OnePlus/OPPO/Realme (ColorOS-based OxygenOS): Developer options > **Disable permission monitoring**
+- Xiaomi/Redmi/POCO: Developer options > **USB debugging (Security settings)**
+- Or by hand: Developer options > **Stay awake** on, and the longest screen timeout.
 
 ## Configuration
 
@@ -73,4 +120,4 @@ python -m unittest
 ```
 
 The tests run the whole flow against a simulated phone. Selectors and screen
-details still need to be checked on a real phone (REQUIREMENTS.md §10).
+details still need to be checked on a real phone (REQUIREMENTS.md §12).
