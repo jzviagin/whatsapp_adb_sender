@@ -47,8 +47,10 @@ def _exec(cmd, timeout, binary=False, device=None):
     logger.log(level, "adb< exit=%d %.2fs out=%s%s", proc.returncode, took, _show(proc.stdout),
                f" err={_show(stderr)}" if stderr.strip() else "", extra=extra)
     if proc.returncode != 0:
-        raise AdbError(f"adb failed ({proc.returncode}): {' '.join(cmd)}: "
-                       f"{stderr.strip() or _show(proc.stdout)}")
+        # Keep the message short (no Java stack trace); the full output is logged above.
+        lines = [l.strip() for l in (stderr.strip() or str(proc.stdout).strip()).splitlines()]
+        summary = " | ".join(l for l in lines if l and not l.startswith("at "))[:500]
+        raise AdbError(f"adb failed ({proc.returncode}): {' '.join(cmd)}: {summary}")
     return proc.stdout
 
 

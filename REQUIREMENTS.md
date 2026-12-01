@@ -120,10 +120,15 @@ the flow works on any screen size/resolution without hard-coded positions.
   and it is not in the middle of a send, it is woken. A server phone that connects
   later is picked up automatically. Phones used only via a request's `device`
   override are not kept awake (each send still wakes the screen at its start).
-- The original settings are saved to `logs/keep_awake_state.json` before being changed
-  and restored when the server stops (Ctrl+C or SIGTERM). After a crash they stay
-  saved and are restored on the next clean stop. Phones disconnected at stop keep
-  their saved values until a later stop.
+- Each setting is applied on its own: if the phone blocks one (e.g. Xiaomi/MIUI/HyperOS
+  without Developer options > "USB debugging (Security settings)" → `WRITE_SETTINGS`
+  SecurityException), the other is still applied, one clear warning is logged with
+  the fix, and it is not retried every interval (only when the phone reconnects).
+- The original values are saved to `logs/keep_awake_state.json` before being changed;
+  only settings that were actually changed are restored: when the server stops
+  (Ctrl+C or SIGTERM) for every connected phone, and at startup for connected phones
+  that are no longer server phones (left over from an earlier run). Phones not
+  connected at that moment keep their saved values until a later run.
 - This does not unlock a phone: the screen lock must still be disabled.
 
 ## 8. Multiple phones
@@ -151,6 +156,8 @@ the flow works on any screen size/resolution without hard-coded positions.
 
 - USB debugging enabled and the computer authorised.
 - Screen lock disabled (the server keeps the screen on, but cannot unlock it).
+- Xiaomi/Redmi/POCO: enable Developer options > "USB debugging (Security settings)"
+  so adb may change the screen timeout, or set Display > Sleep to "Never" by hand.
 - WhatsApp logged in.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.
