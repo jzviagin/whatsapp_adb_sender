@@ -16,8 +16,40 @@ from .whatsapp import SendError, WhatsAppDriver
 logger = logging.getLogger("wa_sender.http")
 
 
+class DeviceSelectionError(Exception):
+    pass
+
+
+def resolve_devices(config):
+    """Decide at startup which phone(s) the server uses by default (config["devices"]).
+
+    Given explicitly (--device / config) -> used as is. Otherwise exactly one connected
+    phone is required, and it is chosen; zero or several connected phones is an error.
+    """
+    connected = [s for s, state in list_devices(config["adb_path"]) if state == "device"]
+    if config["devices"]:
+        missing = [d for d in config["devices"] if d not in connected]
+        if missing:
+            logger.warning("selected phone(s) not connected yet: %s (connected: %s)",
+                           ", ".join(missing), ", ".join(connected) or "none")
+    elif len(connected) == 1:
+        config["devices"] = connected
+        logger.info("one phone connected, using it: %s", connected[0])
+    elif not connected:
+        raise DeviceSelectionError("no phone connected; connect one or choose with --device SERIAL")
+    else:
+        raise DeviceSelectionError("several phones connected (%s); choose with --device SERIAL "
+                                   "(can be given more than once)" % ", ".join(connected))
+    logger.info("server phone(s): %s", ", ".join(config["devices"]))
+    return config["devices"]
+
+
 class DevicePool:
-    """Hands out one phone per request; each phone does one job at a time."""
+    """Hands out one phone per request; each phone does one job at a time.
+
+    The server's phones (config["devices"]) are used by default and kept awake.
+    A request may name any other connected phone with "device".
+    """
 
     def __init__(self, config):
         self.cfg = config
@@ -28,11 +60,13 @@ class DevicePool:
         with self._guard:
             return self._locks.setdefault(serial, threading.Lock())
 
+    def connected(self):
+        """All phones adb can use right now."""
+        return [s for s, state in list_devices(self.cfg["adb_path"]) if state == "device"]
+
     def online(self):
-        devices = [s for s, state in list_devices(self.cfg["adb_path"]) if state == "device"]
-        if self.cfg["devices"]:
-            devices = [s for s in devices if s in self.cfg["devices"]]
-        return devices
+        """The server's own phones that are connected right now."""
+        return [s for s in self.connected() if s in self.cfg["devices"]]
 
     def busy(self, serial):
         return self._lock(serial).locked()
@@ -41,12 +75,16 @@ class DevicePool:
         """Return (serial, lock) of a free phone, waiting up to device_wait_seconds."""
         deadline = time.monotonic() + self.cfg["device_wait_seconds"]
         while True:
-            online = self.online()
-            if wanted and wanted not in online:
-                raise SendError(503, "device_unavailable", f"phone {wanted} is not connected")
-            if not online:
-                raise SendError(503, "device_unavailable", "no phone connected")
-            for serial in ([wanted] if wanted else online):
+            if wanted:
+                if wanted not in self.connected():
+                    raise SendError(503, "device_unavailable", f"phone {wanted} is not connected")
+                candidates = [wanted]
+            else:
+                candidates = self.online()
+                if not candidates:
+                    raise SendError(503, "device_unavailable", "the server's phone(s) %s not connected"
+                                    % ", ".join(self.cfg["devices"]))
+            for serial in candidates:
                 lock = self._lock(serial)
                 if lock.acquire(blocking=False):
                     return serial, lock
@@ -99,7 +137,8 @@ def make_handler(config, pool):
                 try:
                     devices = []
                     for serial, state in list_devices(config["adb_path"]):
-                        item = {"serial": serial, "state": state, "busy": pool.busy(serial)}
+                        item = {"serial": serial, "state": state, "busy": pool.busy(serial),
+                                "server_device": serial in config["devices"]}
                         if state == "device":
                             try:
                                 item["whatsapp_installed"] = Adb(serial, config["adb_path"]) \

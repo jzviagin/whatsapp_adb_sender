@@ -7,7 +7,7 @@ import sys
 from .adb import Adb, list_devices
 from .config import load_config
 from .logs import setup_logging
-from .server import DevicePool, handle_send, serve
+from .server import DevicePool, DeviceSelectionError, handle_send, resolve_devices, serve
 from .ui import Screen
 
 
@@ -23,6 +23,9 @@ def main(argv=None):
     s = sub.add_parser("serve", help="run the HTTP API")
     s.add_argument("--host")
     s.add_argument("--port", type=int)
+    s.add_argument("--device", action="append", dest="devices", metavar="SERIAL",
+                   help="phone this server uses and keeps awake (repeat for several); "
+                        "default: the only connected phone")
 
     s = sub.add_parser("send", help="send one message now (no server)")
     s.add_argument("number")
@@ -51,8 +54,21 @@ def main(argv=None):
             cfg["host"] = args.host
         if args.port:
             cfg["port"] = args.port
+        if args.devices:
+            cfg["devices"] = args.devices
+        try:
+            resolve_devices(cfg)
+        except DeviceSelectionError as e:
+            print(f"error: {e}", file=sys.stderr)
+            return 2
         serve(cfg)
     elif args.cmd == "send":
+        if not args.device:
+            try:
+                resolve_devices(cfg)
+            except DeviceSelectionError as e:
+                print(f"error: {e}", file=sys.stderr)
+                return 2
         body = {"number": args.number, "message": args.message,
                 "skip_if_contacted_within_days": args.skip_days, "device": args.device}
         code, result = handle_send(cfg, DevicePool(cfg), body)

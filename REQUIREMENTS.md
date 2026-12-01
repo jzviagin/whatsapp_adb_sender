@@ -32,7 +32,7 @@ driven over `adb`, triggered by a local HTTP request.
 | `number` | yes | Phone number. Spaces, dashes, dots and parentheses are stripped; must then be an optional `+` followed by 6–15 digits. It is typed into WhatsApp's search box as given. |
 | `message` | yes | Text to send (non-empty). |
 | `skip_if_contacted_within_days` | no | If > 0 and the chat's most recent message (either direction) is less than this many days old, do **not** send. `days_ago` is counted in calendar days (today = 0), skip when `days_ago < N`. So `1` = skip if there was a message today; `7` = today or the previous 6 days. Missing / 0 = never skip. |
-| `device` | no | adb serial of the phone to use. If omitted, the first free connected phone is used. |
+| `device` | no | adb serial of the phone to use for this request only; may be any connected phone. If omitted, a free one of the server's phones (§8) is used. |
 
 ### `GET /devices`
 Lists connected phones, their adb state, whether WhatsApp is installed and whether
@@ -112,12 +112,14 @@ the flow works on any screen size/resolution without hard-coded positions.
 
 ## 7. Keeping phones awake
 
-- While the server runs (`"keep_awake": true`, default), every connected phone is kept
+- While the server runs (`"keep_awake": true`, default), each of the **server's phones**
+  (§8, chosen at startup) is kept
   awake: "Stay awake while charging" on (`svc power stayon true`) and the screen
   timeout set to the maximum (works without charging, e.g. adb over Wi-Fi).
 - Every `keep_awake_interval` (30 s) the server checks each phone; if its screen is off
-  and it is not in the middle of a send, it is woken. Phones connected later are
-  picked up automatically.
+  and it is not in the middle of a send, it is woken. A server phone that connects
+  later is picked up automatically. Phones used only via a request's `device`
+  override are not kept awake (each send still wakes the screen at its start).
 - The original settings are saved to `logs/keep_awake_state.json` before being changed
   and restored when the server stops (Ctrl+C or SIGTERM). After a crash they stay
   saved and are restored on the next clean stop. Phones disconnected at stop keep
@@ -127,6 +129,12 @@ the flow works on any screen size/resolution without hard-coded positions.
 ## 8. Multiple phones
 
 - Phones are addressed by adb serial (`adb -s <serial>`).
+- The **server's phones** are decided when the server starts:
+  `serve --device SERIAL` (repeatable) or `"devices"` in the config. If none is given
+  and exactly one phone is connected, that one is used; with zero or several connected
+  phones the server refuses to start and lists the connected serials.
+- Requests use the server's phones by default (first free one) and may override with
+  `device` (any connected phone, for that request only).
 - Each phone processes one message at a time (per-phone lock); different phones
   work in parallel.
 - No per-device calibration is needed since all positions come from the screen read.

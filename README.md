@@ -23,6 +23,15 @@ Run these from the repository folder.
 python -m wa_sender serve
 ```
 
+If several phones are connected, choose the server's phone (repeat `--device` for more);
+only these are used by default and kept awake:
+
+```bash
+python -m wa_sender serve --device R58M123ABC
+```
+
+A request can still use any other connected phone with `"device": "<serial>"`.
+
 ```bash
 curl -X POST localhost:8765/send -H 'Content-Type: application/json' -d '{"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7}'
 ```
@@ -57,7 +66,7 @@ Options go **before** the subcommand, e.g. `python -m wa_sender -q serve`:
 
 ## Keeping phones awake
 
-While the server runs it keeps every connected phone's screen on (and wakes it if it
+While the server runs it keeps its phone(s) — the ones chosen at startup — screen on (and wakes it if it
 turns off), then restores the phones' original screen settings when you stop it
 with Ctrl+C. Turn off with `"keep_awake": false` in the config.
 

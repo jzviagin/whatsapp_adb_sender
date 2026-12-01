@@ -1,6 +1,8 @@
 # wa_sender HTTP API (reference for agents)
 
 Base URL: http://127.0.0.1:8765 (default; set with --host/--port or config).
+The server's phone(s) are chosen when it starts (serve --device SERIAL, or the only
+connected phone); requests use them unless they name another phone in "device".
 All bodies are JSON (UTF-8). If a token is configured, send header
 `Authorization: Bearer <token>` on every request, else 401 {"status":"error","detail":"unauthorized"}.
 Unknown path -> 404 {"status":"error","detail":"not found"}.
@@ -16,8 +18,9 @@ Request body:
   skip_if_contacted_within_days  integer >= 0, optional (default 0 = never skip).
                                  Skip if the chat's newest message (either direction) has
                                  days_ago < N (today = 0). 1 = skip if any message today.
-  device                         string, optional. adb serial of the phone to use
-                                 (see GET /devices). Default: first free phone.
+  device                         string, optional. adb serial of the phone to use for this
+                                 request only; may be any connected phone (see GET /devices).
+                                 Default: a free one of the server's phones.
 
 Example:
   {"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7, "device": "R58M123ABC"}
@@ -47,8 +50,10 @@ Rules for the caller:
 
 ## GET /devices — connected phones
 
-200 {"devices":[{"serial":"R58M123ABC", "state":"device", "busy":false, "whatsapp_installed":true}]}
+200 {"devices":[{"serial":"R58M123ABC", "state":"device", "busy":false, "server_device":true,
+                 "whatsapp_installed":true}]}
   state is adb's state ("device" = usable; also "unauthorized", "offline").
+  server_device = one of the server's default phones (chosen at startup, kept awake).
   An "error" field replaces whatsapp_installed if the phone could not be queried.
 500 {"status":"error","detail":"..."} if adb itself fails.
 

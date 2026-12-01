@@ -17,7 +17,7 @@ DEFAULT_CONFIG = {
     "port": 8765,
     "token": None,                 # bearer token required when set
     "adb_path": "adb",
-    "devices": [],                 # restrict to these serials; empty = all connected
+    "devices": [],                 # server's phones (serve --device); empty = the only connected one
     "device_wait_seconds": 60,     # how long a request waits for a free phone
 
     "package": "com.whatsapp",
