@@ -1,0 +1,128 @@
+# WhatsApp ADB Sender — Requirements
+
+A local program that sends a single WhatsApp message from a real Android phone,
+driven over `adb`, triggered by a local HTTP request.
+
+## 1. Scope
+
+- One request = one message to one phone number. No bulk/broadcast features.
+- Runs on the user's own computer; phones are connected via USB or adb over Wi-Fi.
+- Uses the real WhatsApp app on the phone (`com.whatsapp`; `com.whatsapp.w4b`
+  configurable). No WhatsApp API, no deep links (`api.whatsapp.com/send`), no
+  WhatsApp Web.
+
+## 2. Input — HTTP API
+
+- Local HTTP server, default bind `127.0.0.1:8765` (configurable).
+- Optional bearer token (`Authorization: Bearer <token>`) when configured.
+
+### `POST /send`
+
+```json
+{
+  "number": "+972501234567",
+  "message": "Hi!",
+  "skip_if_contacted_within_days": 7,
+  "device": "R58M123ABC"
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `number` | yes | Phone number. Spaces, dashes, dots and parentheses are stripped; must then be an optional `+` followed by 6–15 digits. It is typed into WhatsApp's search box as given. |
+| `message` | yes | Text to send (non-empty). |
+| `skip_if_contacted_within_days` | no | If > 0 and the chat's most recent message (either direction) is less than this many days old, do **not** send. `days_ago` is counted in calendar days (today = 0), skip when `days_ago < N`. So `1` = skip if there was a message today; `7` = today or the previous 6 days. Missing / 0 = never skip. |
+| `device` | no | adb serial of the phone to use. If omitted, the first free connected phone is used. |
+
+### `GET /devices`
+Lists connected phones, their adb state, whether WhatsApp is installed and whether
+the phone is currently busy.
+
+### `GET /health`
+Returns `{"status": "ok"}`.
+
+## 3. Output — HTTP responses
+
+| Result | HTTP | Body (plus `device`, `number`) |
+|---|---|---|
+| Message sent | 200 | `{"status": "sent", "contact_name": "..."}` |
+| Skipped, recent exchange | 409 | `{"status": "skipped", "reason": "recent_conversation", "last_message_date": "2026-11-28", "days_ago": 3}` |
+| Number not on WhatsApp | 404 | `{"status": "not_on_whatsapp"}` |
+| No phone connected / all busy / phone locked | 503 | `{"status": "device_unavailable", "detail": "..."}` |
+| Expected screen did not appear in time | 504 | `{"status": "timeout", "detail": "..."}` |
+| Bad input | 400 | `{"status": "error", "detail": "..."}` |
+| Unexpected screen / adb failure | 500 | `{"status": "error", "detail": "..."}` |
+
+## 4. Flow on the phone
+
+All decisions are made by **reading the screen** (`uiautomator dump` → XML of the
+on-screen elements). Taps use the coordinates of the element found on screen, so
+the flow works on any screen size/resolution without hard-coded positions.
+
+1. Wake the screen. If the lock screen is showing → `device_unavailable` (adb cannot unlock).
+2. Bring WhatsApp to its home screen (Chats tab). Press Back / relaunch if it is
+   on another screen.
+3. Tap **New chat**, tap **Search**, type the number.
+4. Read the search results:
+   - a matching contact listed as a WhatsApp contact → on WhatsApp;
+   - only matches under "Invite to WhatsApp", or no matches → `not_on_whatsapp`.
+5. Tap the contact to open the chat.
+6. If `skip_if_contacted_within_days` > 0: **read the chat screen** to find out if
+   a conversation exists and when it was last active:
+   - no message bubbles → no previous conversation;
+   - otherwise the bottom-most date header ("Today", "Yesterday", weekday name,
+     or a date) is the date of the last exchange; if no header is visible, scroll
+     up until one appears (max N scrolls, configurable);
+   - an unreadable date header → error (never guess).
+   If the last exchange is too recent → `skipped` (nothing typed, no draft left).
+7. Tap the message box, type the message, verify it was typed, tap **Send**.
+8. Confirm the message box was cleared → `sent`.
+
+## 5. Human-like pacing
+
+- Before **every UI interaction** (tap, typing, key press, swipe, app launch)
+  wait a random time uniformly distributed between **0.7 and 1.6 seconds**
+  (configurable `delay_min` / `delay_max`).
+- Reading the screen is not an interaction and polls at a fixed interval.
+
+## 6. Multiple phones
+
+- Phones are addressed by adb serial (`adb -s <serial>`).
+- Each phone processes one message at a time (per-phone lock); different phones
+  work in parallel.
+- No per-device calibration is needed since all positions come from the screen read.
+
+## 7. Text input
+
+- Plain ASCII without newlines: typed with `adb shell input text`.
+- Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
+  (`com.android.adbkeyboard`) installed on the phone; the program switches to it
+  for typing and restores the previous keyboard afterwards. If it is missing the
+  request fails with a clear error before anything is typed.
+
+## 8. Phone prerequisites
+
+- USB debugging enabled and the computer authorised.
+- Screen lock disabled or phone unlocked (and "stay awake while charging" recommended).
+- WhatsApp logged in.
+- Phone language set to the language the date parser is configured for (English by default).
+- ADBKeyboard installed if non-ASCII messages are needed.
+
+## 9. Configuration
+
+JSON file (`--config config.json`) merged over defaults: server host/port/token,
+WhatsApp package, delays, timeouts, max scrolls, date words and day/month order,
+text input mode and all **screen element selectors** (resource ids / texts /
+content descriptions), so a WhatsApp UI change can be fixed without code changes.
+`python -m wa_sender dump` saves the current screen's elements to help update them.
+
+## 10. Known risks / to verify on a real phone
+
+- WhatsApp resource ids and labels change between versions → selectors are configurable.
+- Searching for a number that is **not saved in contacts**: recent WhatsApp versions
+  list it in New-chat search if it is on WhatsApp; must be verified per version.
+- Search matches the number as stored in contacts; local vs international formats
+  may not match (e.g. `050…` vs `+97250…`).
+- Date headers are localised; only the configured language is parsed.
+- WhatsApp's terms prohibit automated/bulk messaging. This tool is for low-volume
+  messages to people who know the sender; volume or unsolicited messaging risks a ban.

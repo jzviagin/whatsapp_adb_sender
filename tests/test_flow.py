@@ -1,0 +1,295 @@
+import datetime as dt
+import unittest
+from xml.sax.saxutils import quoteattr
+
+from wa_sender.config import load_config
+from wa_sender.dates import parse_divider
+from wa_sender.whatsapp import SendError, WhatsAppDriver, normalize_number
+
+PKG = "com.whatsapp"
+TODAY = dt.date(2026, 12, 1)   # a Tuesday
+
+
+def node(rid="", text="", desc="", bounds=(0, 0, 100, 100), package=PKG):
+    return dict(rid=rid, text=text, desc=desc, bounds=bounds, package=package)
+
+
+def to_xml(nodes):
+    parts = ['<?xml version="1.0" encoding="UTF-8"?><hierarchy rotation="0">',
+             f'<node resource-id="" text="" content-desc="" class="android.widget.FrameLayout" '
+             'package="android" bounds="[0,0][1080,2400]">']
+    for n in nodes:
+        x1, y1, x2, y2 = n["bounds"]
+        parts.append(f'<node resource-id={quoteattr(n["rid"])} text={quoteattr(n["text"])} '
+                     f'content-desc={quoteattr(n["desc"])} class="android.view.View" '
+                     f'package={quoteattr(n["package"])} bounds="[{x1},{y1}][{x2},{y2}]"/>')
+    parts.append("</node></hierarchy>")
+    return "".join(parts)
+
+
+class FakePhone:
+    """A tiny state machine pretending to be WhatsApp."""
+
+    def __init__(self, screens, start="launcher", on_tap=None, on_text=None, on_back=None,
+                 installed=()):
+        self.screens = screens          # state -> list of nodes (or callable returning list)
+        self.state = start
+        self.on_tap = on_tap or {}      # (state, rid or text or desc) -> new state
+        self.on_text = on_text or {}    # state -> new state
+        self.on_back = on_back or {}
+        self.installed = set(installed)
+        self.entry_text = ""
+        self.sent = []
+        self.log = []
+
+    def _nodes(self):
+        nodes = self.screens[self.state]
+        return nodes(self) if callable(nodes) else nodes
+
+    def dump_ui(self):
+        return to_xml(self._nodes())
+
+    def tap(self, x, y):
+        self.log.append(("tap", x, y))
+        for n in self._nodes():
+            x1, y1, x2, y2 = n["bounds"]
+            if x1 <= x <= x2 and y1 <= y <= y2:
+                for key in (n["rid"], n["text"], n["desc"]):
+                    if key and (self.state, key) in self.on_tap:
+                        target = self.on_tap[(self.state, key)]
+                        if callable(target):
+                            target(self)
+                        else:
+                            self.state = target
+                        return
+        # tap on nothing interesting: no change
+
+    def swipe(self, *a):
+        self.log.append(("swipe",) + a)
+        if (self.state, "swipe") in self.on_tap:
+            self.state = self.on_tap[(self.state, "swipe")]
+
+    def keyevent(self, *keys):
+        self.log.append(("key",) + keys)
+        if "KEYCODE_BACK" in keys and self.state in self.on_back:
+            self.state = self.on_back[self.state]
+        if "KEYCODE_DEL" in keys:
+            self.entry_text = ""
+
+    def is_package_installed(self, pkg):
+        return pkg in self.installed
+
+    def shell(self, *args):
+        self.log.append(("shell",) + args)
+        if args[:2] == ("monkey", "-p"):
+            self.state = "home"
+        elif args[:2] == ("input", "text"):
+            text = args[2].replace("%s", " ")
+            if self.state == "chat" or self.state.startswith("chat"):
+                self.entry_text += text
+            elif self.state in self.on_text:
+                self.state = self.on_text[self.state]
+        elif args[:2] == ("settings", "get"):
+            return "com.google.android.inputmethod.latin/.LatinIME\n"
+        elif args[:3] == ("am", "broadcast", "-a"):
+            import base64
+            self.entry_text += base64.b64decode(args[6]).decode()
+        return ""
+
+
+HOME = [node(desc="New chat", bounds=(900, 2100, 1050, 2250)),
+        node(text="Chats", bounds=(0, 2300, 270, 2400))]
+NEW_CHAT = [node(desc="Search", bounds=(900, 50, 1000, 150))]
+SEARCHING = [node(rid=f"{PKG}:id/search_src_text", bounds=(100, 50, 900, 150))]
+RESULT_ON_WA = SEARCHING + [node(rid=f"{PKG}:id/contactpicker_row_name", text="Dana",
+                                 bounds=(200, 300, 800, 400))]
+RESULT_INVITE = SEARCHING + [
+    node(text="Invite to WhatsApp", bounds=(0, 250, 1080, 290)),
+    node(rid=f"{PKG}:id/contactpicker_row_name", text="Moshe", bounds=(200, 300, 800, 400)),
+    node(text="Invite", bounds=(850, 300, 1050, 400))]
+RESULT_NONE = SEARCHING + [node(text="No results found for '+972'", bounds=(0, 300, 1080, 400))]
+
+
+def chat_screen(extra):
+    def build(phone):
+        return extra + [
+            node(rid=f"{PKG}:id/entry", text=phone.entry_text or "Message", bounds=(50, 2200, 850, 2300)),
+            node(rid=f"{PKG}:id/send", desc="Send", bounds=(900, 2200, 1050, 2300))]
+    return build
+
+
+def do_send(phone):
+    phone.sent.append(phone.entry_text)
+    phone.entry_text = ""
+
+
+def make_phone(result_screen, chat_extra=(), **kw):
+    screens = {
+        "launcher": [node(text="Clock", package="com.android.launcher")],
+        "home": HOME, "new_chat": NEW_CHAT, "search": SEARCHING, "results": result_screen,
+        "chat": chat_screen(list(chat_extra)),
+    }
+    screens.update(kw.pop("screens", {}))
+    on_tap = {("home", "New chat"): "new_chat", ("new_chat", "Search"): "search",
+              ("results", "Dana"): "chat", ("chat", f"{PKG}:id/send"): do_send}
+    on_tap.update(kw.pop("on_tap", {}))
+    return FakePhone(screens, on_tap=on_tap, on_text={"search": "results"},
+                     on_back={"chat": "results", "results": "new_chat", "new_chat": "home"}, **kw)
+
+
+class FakeClock:
+    def __init__(self):
+        self.t = 0.0
+        self.sleeps = []
+
+    def sleep(self, s):
+        self.sleeps.append(s)
+        self.t += s
+
+    def monotonic(self):
+        return self.t
+
+
+def make_driver(phone, **cfg_over):
+    cfg = load_config()
+    cfg.update(cfg_over)
+    clock = FakeClock()
+    pauses = []
+
+    def uniform(a, b):
+        pauses.append((a, b))
+        return (a + b) / 2
+
+    d = WhatsAppDriver(phone, cfg, sleep=clock.sleep, monotonic=clock.monotonic,
+                       uniform=uniform, today=lambda: TODAY)
+    d.pauses = pauses
+    return d
+
+
+def bubble(y):
+    return node(rid=f"{PKG}:id/date", text="10:15", bounds=(800, y, 900, y + 30))
+
+
+def divider(text, y):
+    return node(rid=f"{PKG}:id/conversation_row_date_divider", text=text, bounds=(400, y, 680, y + 40))
+
+
+class SendFlowTests(unittest.TestCase):
+    def test_sends_message(self):
+        phone = make_phone(RESULT_ON_WA)
+        d = make_driver(phone)
+        code, body = d.send("+972 50-123-4567", "Hello there")
+        self.assertEqual((code, body["status"], body["contact_name"]), (200, "sent", "Dana"))
+        self.assertEqual(phone.sent, ["Hello there"])
+        self.assertIn(("shell", "input", "text", "+972501234567"), phone.log)
+        # every interaction was preceded by a random 0.7-1.6s pause
+        self.assertTrue(d.pauses)
+        self.assertTrue(all(p == (0.7, 1.6) for p in d.pauses))
+
+    def test_not_on_whatsapp_invite_section(self):
+        phone = make_phone(RESULT_INVITE)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"]), (404, "not_on_whatsapp"))
+        self.assertEqual(phone.sent, [])
+
+    def test_not_on_whatsapp_no_results(self):
+        phone = make_phone(RESULT_NONE)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"]), (404, "not_on_whatsapp"))
+
+    def test_skip_recent_conversation(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Yesterday", 1500), bubble(1600)])
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(code, 409)
+        self.assertEqual(body["last_message_date"], "2026-11-30")
+        self.assertEqual(body["days_ago"], 1)
+        self.assertEqual(phone.sent, [])
+        self.assertEqual(phone.entry_text, "")       # nothing typed, no draft
+
+    def test_old_conversation_is_sent(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("1 October 2026", 300), bubble(400),
+                                                     divider("November 20, 2026", 1500), bubble(1600)])
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["status"]), (200, "sent"))
+
+    def test_empty_chat_is_sent(self):
+        phone = make_phone(RESULT_ON_WA)
+        code, _ = make_driver(phone).send("+972501234567", "Hi", 30)
+        self.assertEqual(code, 200)
+
+    def test_scrolls_up_to_find_divider(self):
+        phone = make_phone(
+            RESULT_ON_WA, chat_extra=[bubble(500), bubble(900)],
+            screens={"chat_up": chat_screen([divider("Today", 700), bubble(800)])},
+            on_tap={("chat", "swipe"): "chat_up"})
+        code, body = make_driver(phone).send("+972501234567", "Hi", 3)
+        self.assertEqual((code, body["days_ago"]), (409, 0))
+        self.assertTrue(any(e[0] == "swipe" for e in phone.log))
+
+    def test_unreadable_divider_is_error_not_guess(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Hier", 1500), bubble(1600)])
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(ctx.exception.http_status, 500)
+        self.assertEqual(phone.sent, [])
+
+    def test_locked_phone(self):
+        phone = make_phone(RESULT_ON_WA, screens={"launcher": [
+            node(rid="com.android.systemui:id/keyguard_root_view", package="com.android.systemui")]})
+        phone.shell = lambda *a: ""        # launching does nothing while locked
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.status, "device_unavailable")
+
+    def test_unicode_needs_adbkeyboard(self):
+        phone = make_phone(RESULT_ON_WA)
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "שלום")
+        self.assertEqual(ctx.exception.http_status, 400)
+        self.assertEqual(phone.log, [])          # failed before touching the phone
+
+    def test_unicode_with_adbkeyboard(self):
+        phone = make_phone(RESULT_ON_WA, installed={"com.android.adbkeyboard"})
+        code, _ = make_driver(phone).send("+972501234567", "שלום 👋\nline 2")
+        self.assertEqual(code, 200)
+        self.assertEqual(phone.sent, ["שלום 👋\nline 2"])
+        self.assertIn(("shell", "ime", "set", "com.google.android.inputmethod.latin/.LatinIME"), phone.log)
+
+    def test_bad_inputs(self):
+        d = make_driver(make_phone(RESULT_ON_WA))
+        for args in [("abc", "Hi"), ("+972501234567", ""), ("+972501234567", "Hi", -1),
+                     ("+972501234567", "Hi", "x")]:
+            with self.assertRaises(SendError) as ctx:
+                d.send(*args)
+            self.assertEqual(ctx.exception.http_status, 400)
+
+
+class DateTests(unittest.TestCase):
+    words = load_config()["words"]
+
+    def p(self, text, order="DMY"):
+        return parse_divider(text, TODAY, self.words, order)
+
+    def test_words(self):
+        self.assertEqual(self.p("TODAY"), TODAY)
+        self.assertEqual(self.p("Yesterday"), dt.date(2026, 11, 30))
+        self.assertEqual(self.p("Saturday"), dt.date(2026, 11, 28))
+        self.assertEqual(self.p("Tuesday"), dt.date(2026, 11, 24))   # same weekday = a week ago
+
+    def test_dates(self):
+        self.assertEqual(self.p("November 12, 2026"), dt.date(2026, 11, 12))
+        self.assertEqual(self.p("12 November 2026"), dt.date(2026, 11, 12))
+        self.assertEqual(self.p("November 12"), dt.date(2026, 11, 12))
+        self.assertEqual(self.p("December 25"), dt.date(2025, 12, 25))  # future -> last year
+        self.assertEqual(self.p("03/04/2026"), dt.date(2026, 4, 3))
+        self.assertEqual(self.p("03/04/2026", "MDY"), dt.date(2026, 3, 4))
+        self.assertIsNone(self.p("gibberish"))
+
+    def test_normalize(self):
+        self.assertEqual(normalize_number("(050) 123-4567"), "0501234567")
+        with self.assertRaises(SendError):
+            normalize_number("12")
+
+
+if __name__ == "__main__":
+    unittest.main()
