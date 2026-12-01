@@ -6,6 +6,10 @@ connected phone); requests use them unless they name another phone in "device".
 All bodies are JSON (UTF-8). If a token is configured, send header
 `Authorization: Bearer <token>` on every request, else 401 {"status":"error","detail":"unauthorized"}.
 Unknown path -> 404 {"status":"error","detail":"not found"}.
+Browsers: only origins allowed at startup (serve --cors-origin ORIGIN) may call the API;
+CORS preflight (OPTIONS) is answered for them. Any request carrying another Origin
+header gets 403 {"status":"error","detail":"origin ... not allowed"}. Non-browser
+clients (curl, scripts) send no Origin and are unaffected.
 
 ## POST /send  — send one WhatsApp message from a connected Android phone
 

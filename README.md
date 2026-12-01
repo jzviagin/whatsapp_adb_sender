@@ -32,6 +32,13 @@ python -m wa_sender serve --device R58M123ABC
 
 A request can still use any other connected phone with `"device": "<serial>"`.
 
+To call the API from a web page or browser extension, allow its origin (the log
+prints the exact origin it rejected):
+
+```bash
+python -m wa_sender serve --device R58M123ABC --cors-origin http://localhost:3000
+```
+
 ```bash
 curl -X POST localhost:8765/send -H 'Content-Type: application/json' -d '{"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7}'
 ```

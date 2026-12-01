@@ -26,6 +26,9 @@ def main(argv=None):
     s.add_argument("--device", action="append", dest="devices", metavar="SERIAL",
                    help="phone this server uses and keeps awake (repeat for several); "
                         "default: the only connected phone")
+    s.add_argument("--cors-origin", action="append", dest="cors_origins", metavar="ORIGIN",
+                   help="browser origin allowed to call the API, e.g. http://localhost:3000 "
+                        "or safari-web-extension://<id> (repeatable)")
 
     s = sub.add_parser("send", help="send one message now (no server)")
     s.add_argument("number")
@@ -56,6 +59,8 @@ def main(argv=None):
             cfg["port"] = args.port
         if args.devices:
             cfg["devices"] = args.devices
+        if args.cors_origins:
+            cfg["cors_origins"] = args.cors_origins
         try:
             resolve_devices(cfg)
         except DeviceSelectionError as e:

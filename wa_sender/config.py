@@ -16,6 +16,7 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
     "token": None,                 # bearer token required when set
+    "cors_origins": [],            # browser origins allowed to call the API (serve --cors-origin)
     "adb_path": "adb",
     "devices": [],                 # server's phones (serve --device); empty = the only connected one
     "device_wait_seconds": 60,     # how long a request waits for a free phone

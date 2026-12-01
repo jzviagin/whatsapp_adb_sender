@@ -93,17 +93,61 @@ class DevicePool:
             time.sleep(0.3)
 
 
+def origin_allowed(config, origin):
+    allowed = config.get("cors_origins") or []
+    return "*" in allowed or origin in allowed
+
+
 def make_handler(config, pool):
     class Handler(BaseHTTPRequestHandler):
         server_version = "wa-sender/1.0"
 
-        def _reply(self, code, body):
-            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        def _cors_headers(self):
+            origin = self.headers.get("Origin")
+            if origin and origin_allowed(config, origin):
+                self.send_header("Access-Control-Allow-Origin", origin)
+                self.send_header("Vary", "Origin")
+
+        def _send(self, code, data, content_type):
             self.send_response(code)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            self._cors_headers()
             self.end_headers()
             self.wfile.write(data)
+
+        def _reply(self, code, body):
+            self._send(code, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                       "application/json; charset=utf-8")
+
+        def _origin_ok(self):
+            """Browsers send Origin on cross-site requests: only allowed origins may call us.
+
+            Without this, any web page could POST to /send (e.g. as text/plain, which
+            needs no preflight) and send messages from the phone.
+            """
+            origin = self.headers.get("Origin")
+            if origin is None or origin_allowed(config, origin):
+                return True
+            logger.warning("rejected %s %s from browser origin %r; to allow it start the "
+                           "server with --cors-origin %s", self.command, self.path, origin, origin)
+            self._reply(403, {"status": "error", "detail": f"origin {origin} not allowed"})
+            return False
+
+        def do_OPTIONS(self):
+            if not self._origin_ok():
+                return
+            self.send_response(204)
+            self._cors_headers()
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers",
+                             self.headers.get("Access-Control-Request-Headers")
+                             or "Content-Type, Authorization")
+            if self.headers.get("Access-Control-Request-Private-Network") == "true":
+                self.send_header("Access-Control-Allow-Private-Network", "true")
+            self.send_header("Access-Control-Max-Age", "600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
 
         def _authorized(self):
             token = config.get("token")
@@ -115,7 +159,7 @@ def make_handler(config, pool):
             return False
 
         def do_GET(self):
-            if not self._authorized():
+            if not self._origin_ok() or not self._authorized():
                 return
             url = urlparse(self.path)
             if url.path == "/logs":
@@ -124,13 +168,7 @@ def make_handler(config, pool):
                 except ValueError:
                     n = 500
                 text = "\n".join(logs.buffer.tail(n) if logs.buffer else []) + "\n"
-                data = text.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/plain; charset=utf-8")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
-                return
+                return self._send(200, text.encode("utf-8"), "text/plain; charset=utf-8")
             if self.path == "/health":
                 return self._reply(200, {"status": "ok"})
             if self.path == "/devices":
@@ -152,7 +190,7 @@ def make_handler(config, pool):
             self._reply(404, {"status": "error", "detail": "not found"})
 
         def do_POST(self):
-            if not self._authorized():
+            if not self._origin_ok() or not self._authorized():
                 return
             if self.path != "/send":
                 return self._reply(404, {"status": "error", "detail": "not found"})
@@ -208,6 +246,11 @@ def serve(config):
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
     logger.info("listening on http://%s:%s", config["host"], config["port"])
+    if config.get("cors_origins"):
+        logger.info("browser origins allowed: %s", ", ".join(config["cors_origins"]))
+        if "*" in config["cors_origins"]:
+            logger.warning("cors_origins contains '*': ANY web page you open can send messages "
+                           "through this server; prefer listing the exact origin")
 
     def _terminate(signum, frame):
         raise KeyboardInterrupt
