@@ -1,7 +1,7 @@
 # WhatsApp ADB Sender
 
 Sends one WhatsApp message per HTTP request from a real Android phone, driven over adb.
-Full behaviour is specified in [REQUIREMENTS.md](REQUIREMENTS.md).
+Full behaviour is specified in [REQUIREMENTS.md](REQUIREMENTS.md); the short API reference is [API.md](API.md).
 
 ## Setup
 
