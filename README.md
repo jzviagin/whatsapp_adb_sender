@@ -55,6 +55,12 @@ Options go **before** the subcommand, e.g. `python -m wa_sender -q serve`:
 `-q` shows only the steps in the terminal (file and `/logs` keep everything),
 `--log-file` and `--debug-dir` change those locations.
 
+## Keeping phones awake
+
+While the server runs it keeps every connected phone's screen on (and wakes it if it
+turns off), then restores the phones' original screen settings when you stop it
+with Ctrl+C. Turn off with `"keep_awake": false` in the config.
+
 ## Configuration
 
 Pass `--config config.json` (before the subcommand) to override any default from
@@ -92,4 +98,4 @@ python -m unittest
 ```
 
 The tests run the whole flow against a simulated phone. Selectors and screen
-details still need to be checked on a real phone (REQUIREMENTS.md §11).
+details still need to be checked on a real phone (REQUIREMENTS.md §12).

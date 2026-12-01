@@ -43,6 +43,11 @@ DEFAULT_CONFIG = {
     "log_buffer_lines": 50000,     # lines kept in memory for GET /logs
     "debug_dir": "logs/debug",     # on failure save screen layout + screenshot here (null = off)
 
+    # While the server runs, keep phones' screens on (settings restored on stop).
+    "keep_awake": True,
+    "keep_awake_interval": 30,     # seconds between checks / wake-ups
+    "keep_awake_state_file": "logs/keep_awake_state.json",   # original settings, for restore
+
     "text_input": "auto",          # auto | input | adbkeyboard
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",
 

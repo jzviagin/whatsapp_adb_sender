@@ -2,6 +2,7 @@
 
 import json
 import logging
+import signal
 import threading
 import time
 from urllib.parse import parse_qs, urlparse
@@ -9,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import logs
 from .adb import Adb, AdbError, list_devices
+from .keepawake import KeepAwake
 from .whatsapp import SendError, WhatsAppDriver
 
 logger = logging.getLogger("wa_sender.http")
@@ -167,9 +169,21 @@ def serve(config):
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
     logger.info("listening on http://%s:%s", config["host"], config["port"])
+
+    def _terminate(signum, frame):
+        raise KeyboardInterrupt
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _terminate)   # restore phone settings on `kill` too
+
+    keep_awake = KeepAwake(config, pool) if config["keep_awake"] else None
+    if keep_awake:
+        keep_awake.start()
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
-        pass
+        logger.info("stopping")
     finally:
         httpd.server_close()
+        if keep_awake:
+            keep_awake.stop()
+        logger.info("stopped")

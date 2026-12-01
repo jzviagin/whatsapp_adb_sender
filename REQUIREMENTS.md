@@ -110,14 +110,28 @@ the flow works on any screen size/resolution without hard-coded positions.
 - On any failure the last screen layout (XML) and a screenshot (PNG) are saved
   to `logs/debug/` (`--debug-dir` / `"debug_dir"`; `null` turns it off).
 
-## 7. Multiple phones
+## 7. Keeping phones awake
+
+- While the server runs (`"keep_awake": true`, default), every connected phone is kept
+  awake: "Stay awake while charging" on (`svc power stayon true`) and the screen
+  timeout set to the maximum (works without charging, e.g. adb over Wi-Fi).
+- Every `keep_awake_interval` (30 s) the server checks each phone; if its screen is off
+  and it is not in the middle of a send, it is woken. Phones connected later are
+  picked up automatically.
+- The original settings are saved to `logs/keep_awake_state.json` before being changed
+  and restored when the server stops (Ctrl+C or SIGTERM). After a crash they stay
+  saved and are restored on the next clean stop. Phones disconnected at stop keep
+  their saved values until a later stop.
+- This does not unlock a phone: the screen lock must still be disabled.
+
+## 8. Multiple phones
 
 - Phones are addressed by adb serial (`adb -s <serial>`).
 - Each phone processes one message at a time (per-phone lock); different phones
   work in parallel.
 - No per-device calibration is needed since all positions come from the screen read.
 
-## 8. Text input
+## 9. Text input
 
 - Plain ASCII without newlines: typed with `adb shell input text`.
 - Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
@@ -125,15 +139,15 @@ the flow works on any screen size/resolution without hard-coded positions.
   for typing and restores the previous keyboard afterwards. If it is missing the
   request fails with a clear error before anything is typed.
 
-## 9. Phone prerequisites
+## 10. Phone prerequisites
 
 - USB debugging enabled and the computer authorised.
-- Screen lock disabled or phone unlocked (and "stay awake while charging" recommended).
+- Screen lock disabled (the server keeps the screen on, but cannot unlock it).
 - WhatsApp logged in.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.
 
-## 10. Configuration
+## 11. Configuration
 
 JSON file (`--config config.json`) merged over defaults: server host/port/token,
 WhatsApp package, delays, timeouts, logging, max scrolls, date words and day/month order,
@@ -141,7 +155,7 @@ text input mode and all **screen element selectors** (resource ids / texts /
 content descriptions), so a WhatsApp UI change can be fixed without code changes.
 `python -m wa_sender dump` saves the current screen's elements to help update them.
 
-## 11. Known risks / to verify on a real phone
+## 12. Known risks / to verify on a real phone
 
 - WhatsApp resource ids and labels change between versions → selectors are configurable.
 - Searching for a number that is **not saved in contacts**: recent WhatsApp versions
