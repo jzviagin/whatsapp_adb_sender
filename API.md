@@ -6,11 +6,9 @@ connected phone); requests use them unless they name another phone in "device".
 All bodies are JSON (UTF-8). If a token is configured, send header
 `Authorization: Bearer <token>` on every request, else 401 {"status":"error","detail":"unauthorized"}.
 Unknown path -> 404 {"status":"error","detail":"not found"}.
-Browsers: only origins allowed at startup (serve --cors-origin ORIGIN; a trailing * is a
-prefix match, e.g. 'safari-web-extension://*') may call the API;
-CORS preflight (OPTIONS) is answered for them. Any request carrying another Origin
-header gets 403 {"status":"error","detail":"origin ... not allowed"}. Non-browser
-clients (curl, scripts) send no Origin and are unaffected.
+Browsers: CORS is open to all origins by default (preflight OPTIONS answered). It can be
+restricted at startup with serve --cors-origin ORIGIN (repeatable; trailing * = prefix,
+e.g. 'safari-web-extension://*'); other origins then get 403.
 
 ## POST /send  — send one WhatsApp message from a connected Android phone
 

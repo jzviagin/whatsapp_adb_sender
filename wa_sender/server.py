@@ -255,11 +255,7 @@ def serve(config):
     pool = DevicePool(config)
     httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
     logger.info("listening on http://%s:%s", config["host"], config["port"])
-    if config.get("cors_origins"):
-        logger.info("browser origins allowed: %s", ", ".join(config["cors_origins"]))
-        if "*" in config["cors_origins"]:
-            logger.warning("cors_origins contains '*': ANY web page you open can send messages "
-                           "through this server; prefer listing the exact origin")
+    logger.info("browser origins allowed: %s", ", ".join(config.get("cors_origins") or []) or "none")
 
     def _terminate(signum, frame):
         raise KeyboardInterrupt

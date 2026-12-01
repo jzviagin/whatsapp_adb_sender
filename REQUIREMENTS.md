@@ -15,11 +15,10 @@ driven over `adb`, triggered by a local HTTP request.
 
 - Local HTTP server, default bind `127.0.0.1:8765` (configurable).
 - Optional bearer token (`Authorization: Bearer <token>`) when configured.
-- Browser access (CORS): only origins listed with `serve --cors-origin ORIGIN`
-  (repeatable) or `"cors_origins"` may call the API; preflight `OPTIONS` is answered
-  for them (incl. Private Network Access). Any request with a different `Origin`
-  header is rejected with 403 — this also stops other web pages from triggering
-  `/send`. `"*"` allows every origin and is logged as a warning.
+- Browser access (CORS): all origins are allowed by default (`"cors_origins": ["*"]`);
+  preflight `OPTIONS` is answered (incl. Private Network Access). Optionally restrict
+  with `serve --cors-origin ORIGIN` (repeatable, trailing `*` = prefix); requests with
+  any other `Origin` header then get 403.
 
 ### `POST /send`
 
