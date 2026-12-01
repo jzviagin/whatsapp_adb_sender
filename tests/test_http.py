@@ -70,6 +70,14 @@ class HttpTests(unittest.TestCase):
         resp, _ = self.request("GET", "/health", headers={"Origin": "safari-web-extension://abc"})
         self.assertEqual(resp.getheader("Access-Control-Allow-Origin"), "safari-web-extension://abc")
 
+    def test_extension_scheme_wildcard(self):
+        self.start(["safari-web-extension://*"])
+        resp, _ = self.request("OPTIONS", "/devices",
+                               headers={"Origin": "safari-web-extension://d87d2b52-241a"})
+        self.assertEqual(resp.status, 204)
+        resp, _ = self.request("OPTIONS", "/devices", headers={"Origin": "https://evil.example"})
+        self.assertEqual(resp.status, 403)
+
     def test_preflight_needs_no_token_but_requests_do(self):
         self.start(["http://localhost:3000"], token="secret")
         resp, _ = self.request("OPTIONS", "/devices", headers={"Origin": "http://localhost:3000"})

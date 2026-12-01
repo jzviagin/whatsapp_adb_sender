@@ -94,8 +94,13 @@ class DevicePool:
 
 
 def origin_allowed(config, origin):
-    allowed = config.get("cors_origins") or []
-    return "*" in allowed or origin in allowed
+    """Exact origins, "*" for any, or a prefix ending in "*" (e.g. safari-web-extension://*)."""
+    for allowed in config.get("cors_origins") or []:
+        if allowed == "*" or allowed == origin:
+            return True
+        if allowed.endswith("*") and origin.startswith(allowed[:-1]):
+            return True
+    return False
 
 
 def make_handler(config, pool):
@@ -129,8 +134,12 @@ def make_handler(config, pool):
             origin = self.headers.get("Origin")
             if origin is None or origin_allowed(config, origin):
                 return True
-            logger.warning("rejected %s %s from browser origin %r; to allow it start the "
-                           "server with --cors-origin %s", self.command, self.path, origin, origin)
+            suggestion = origin
+            if origin.startswith(("safari-web-extension://", "chrome-extension://", "moz-extension://")):
+                # Safari gives extensions a new random id on every launch: allow the scheme.
+                suggestion = origin.split("://")[0] + "://*"
+            logger.warning("rejected %s %s from browser origin %r; to allow it restart the "
+                           "server with:  --cors-origin '%s'", self.command, self.path, origin, suggestion)
             self._reply(403, {"status": "error", "detail": f"origin {origin} not allowed"})
             return False
 

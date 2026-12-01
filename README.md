@@ -39,6 +39,13 @@ prints the exact origin it rejected):
 python -m wa_sender serve --device R58M123ABC --cors-origin http://localhost:3000
 ```
 
+For a Safari extension allow the whole scheme (Safari changes the extension's id
+on every launch):
+
+```bash
+python -m wa_sender serve --device R58M123ABC --cors-origin 'safari-web-extension://*'
+```
+
 ```bash
 curl -X POST localhost:8765/send -H 'Content-Type: application/json' -d '{"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7}'
 ```
