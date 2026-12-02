@@ -52,6 +52,29 @@ One-off send without the server:
 python -m wa_sender send +972501234567 "Hi!" --skip-days 7
 ```
 
+## Desktop window and macOS app
+
+Instead of the command line you can use a window: it lists the connected phones
+(with model names), you select the one(s) to use, press **Start server**, and watch
+the live log. Closing the window stops the server and restores the phones' settings.
+It remembers the phone and port you used last.
+
+```bash
+python3 -m wa_sender gui
+```
+
+To get a real Mac app (Finder, Launchpad, Spotlight, Dock), build it once:
+
+```bash
+./macos/build_app.sh
+```
+
+This creates `~/Applications/WA Sender.app`. The app runs the code from this folder,
+so after `git pull` just reopen it; rebuild only if you move the folder or change
+Python/adb. If it says tkinter is missing (Homebrew Python), run the
+`brew install python-tk@3.x` command it prints and build again. If the app
+fails to start, it shows a dialog; details are in `logs/app_launcher.log`.
+
 ## Logging / debugging
 
 Logging is always on and records every adb command (with its output), screen read,
@@ -120,4 +143,4 @@ python -m unittest
 ```
 
 The tests run the whole flow against a simulated phone. Selectors and screen
-details still need to be checked on a real phone (REQUIREMENTS.md §12).
+details still need to be checked on a real phone (REQUIREMENTS.md §13).

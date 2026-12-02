@@ -250,27 +250,57 @@ def handle_send(config, pool, body):
             lock.release()
 
 
+class ApiServer:
+    """The HTTP API plus keep-awake, startable and stoppable from any thread (CLI or GUI)."""
+
+    def __init__(self, config):
+        logs.setup_logging(config)
+        self.config = config
+        self.pool = DevicePool(config)
+        # Binding happens here, so a busy port raises OSError before anything starts.
+        self.httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, self.pool))
+        self.keep_awake = KeepAwake(config, self.pool) if config["keep_awake"] else None
+        self._thread = None
+
+    @property
+    def url(self):
+        return f"http://{self.config['host']}:{self.config['port']}"
+
+    def start(self):
+        logger.info("listening on %s, phone(s): %s", self.url, ", ".join(self.config["devices"]))
+        logger.info("browser origins allowed: %s",
+                    ", ".join(self.config.get("cors_origins") or []) or "none")
+        if self.keep_awake:
+            self.keep_awake.start()
+        self._thread = threading.Thread(target=self.httpd.serve_forever, name="http", daemon=True)
+        self._thread.start()
+
+    def running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def stop(self):
+        logger.info("stopping")
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        if self.keep_awake:
+            self.keep_awake.stop()
+        logger.info("stopped")
+
+
 def serve(config):
-    logs.setup_logging(config)
-    pool = DevicePool(config)
-    httpd = ThreadingHTTPServer((config["host"], config["port"]), make_handler(config, pool))
-    logger.info("listening on http://%s:%s", config["host"], config["port"])
-    logger.info("browser origins allowed: %s", ", ".join(config.get("cors_origins") or []) or "none")
+    """Run until Ctrl+C / SIGTERM (command line)."""
+    server = ApiServer(config)
 
     def _terminate(signum, frame):
         raise KeyboardInterrupt
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _terminate)   # restore phone settings on `kill` too
 
-    keep_awake = KeepAwake(config, pool) if config["keep_awake"] else None
-    if keep_awake:
-        keep_awake.start()
+    server.start()
     try:
-        httpd.serve_forever()
+        while server.running():
+            server._thread.join(0.5)
     except KeyboardInterrupt:
-        logger.info("stopping")
+        pass
     finally:
-        httpd.server_close()
-        if keep_awake:
-            keep_awake.stop()
-        logger.info("stopped")
+        server.stop()

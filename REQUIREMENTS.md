@@ -36,7 +36,7 @@ driven over `adb`, triggered by a local HTTP request.
 | `number` | yes | Phone number. Spaces, dashes, dots and parentheses are stripped; must then be an optional `+` followed by 6–15 digits. It is typed into WhatsApp's search box as given. |
 | `message` | yes | Text to send (non-empty). |
 | `skip_if_contacted_within_days` | no | If > 0 and the chat's most recent message (either direction) is less than this many days old, do **not** send. `days_ago` is counted in calendar days (today = 0), skip when `days_ago < N`. So `1` = skip if there was a message today; `7` = today or the previous 6 days. Missing / 0 = never skip. |
-| `device` | no | adb serial of the phone to use for this request only; may be any connected phone. If omitted, a free one of the server's phones (§8) is used. |
+| `device` | no | adb serial of the phone to use for this request only; may be any connected phone. If omitted, a free one of the server's phones (§9) is used. |
 
 ### `GET /devices`
 Lists connected phones, their adb state, whether WhatsApp is installed and whether
@@ -117,7 +117,7 @@ the flow works on any screen size/resolution without hard-coded positions.
 ## 7. Keeping phones awake
 
 - While the server runs (`"keep_awake": true`, default), each of the **server's phones**
-  (§8, chosen at startup) is kept
+  (§9, chosen at startup) is kept
   awake: "Stay awake while charging" on (`svc power stayon true`) and the screen
   timeout set to the maximum (works without charging, e.g. adb over Wi-Fi).
 - Every `keep_awake_interval` (30 s) the server checks each phone; if its screen is off
@@ -135,7 +135,23 @@ the flow works on any screen size/resolution without hard-coded positions.
   connected at that moment keep their saved values until a later run.
 - This does not unlock a phone: the screen lock must still be disabled.
 
-## 8. Multiple phones
+## 8. Desktop window and macOS app
+
+- `python -m wa_sender gui` opens a window (tkinter, no extra dependencies):
+  list of connected phones with model and adb state (Refresh), multi-select, port,
+  Start/Stop server, status line, live log (last 5 000 lines) and a button that
+  opens `GET /logs` in the browser.
+- Starting uses the selected phones as the server's phones (§9); the selection and
+  port are remembered in `logs/gui.json` and preselected next time (a single
+  connected phone is preselected automatically).
+- Closing the window stops the server and restores phone settings first.
+- `macos/build_app.sh [dest folder]` builds `WA Sender.app` (default in
+  `~/Applications`) that runs the window with the detected Python and adb (absolute
+  paths, since Finder apps do not get the shell PATH) from the repository folder.
+  It checks for tkinter and adb and prints the fix if missing. Start-up errors are
+  shown in a dialog; console output goes to `logs/app_launcher.log`.
+
+## 9. Multiple phones
 
 - Phones are addressed by adb serial (`adb -s <serial>`).
 - The **server's phones** are decided when the server starts:
@@ -148,7 +164,7 @@ the flow works on any screen size/resolution without hard-coded positions.
   work in parallel.
 - No per-device calibration is needed since all positions come from the screen read.
 
-## 9. Text input
+## 10. Text input
 
 - Plain ASCII without newlines: typed with `adb shell input text`.
 - Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
@@ -156,7 +172,7 @@ the flow works on any screen size/resolution without hard-coded positions.
   for typing and restores the previous keyboard afterwards. If it is missing the
   request fails with a clear error before anything is typed.
 
-## 10. Phone prerequisites
+## 11. Phone prerequisites
 
 - USB debugging enabled and the computer authorised.
 - Screen lock disabled (the server keeps the screen on, but cannot unlock it).
@@ -168,7 +184,7 @@ the flow works on any screen size/resolution without hard-coded positions.
 - Phone language set to the language the date parser is configured for (English by default).
 - ADBKeyboard installed if non-ASCII messages are needed.
 
-## 11. Configuration
+## 12. Configuration
 
 JSON file (`--config config.json`) merged over defaults: server host/port/token,
 WhatsApp package, delays, timeouts, logging, max scrolls, date words and day/month order,
@@ -176,7 +192,7 @@ text input mode and all **screen element selectors** (resource ids / texts /
 content descriptions), so a WhatsApp UI change can be fixed without code changes.
 `python -m wa_sender dump` saves the current screen's elements to help update them.
 
-## 12. Known risks / to verify on a real phone
+## 13. Known risks / to verify on a real phone
 
 - WhatsApp resource ids and labels change between versions → selectors are configurable.
 - Searching for a number that is **not saved in contacts**: recent WhatsApp versions

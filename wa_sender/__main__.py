@@ -18,6 +18,7 @@ def main(argv=None):
                    help="console shows steps only (the log file and GET /logs still get everything)")
     p.add_argument("--log-file", help="log file (default logs/wa_sender.log, rotated)")
     p.add_argument("--debug-dir", help="on failure, save the screen layout and a screenshot here")
+    p.add_argument("--adb", dest="adb_path", help="path to the adb executable (default: adb on PATH)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the HTTP API")
@@ -38,6 +39,8 @@ def main(argv=None):
 
     sub.add_parser("devices", help="list connected phones")
 
+    sub.add_parser("gui", help="open a window to pick the phone(s) and start/stop the server")
+
     s = sub.add_parser("dump", help="save the elements on the phone's screen (to update selectors)")
     s.add_argument("--device", help="adb serial")
     s.add_argument("--out", default="screen_dump.xml")
@@ -50,9 +53,19 @@ def main(argv=None):
         cfg["log_file"] = args.log_file
     if args.debug_dir:
         cfg["debug_dir"] = args.debug_dir
+    if args.adb_path:
+        cfg["adb_path"] = args.adb_path
     setup_logging(cfg)
 
-    if args.cmd == "serve":
+    if args.cmd == "gui":
+        try:
+            from .gui import run_gui
+        except ImportError as e:
+            print(f"error: the window needs tkinter ({e}). On macOS with Homebrew Python: "
+                  "brew install python-tk", file=sys.stderr)
+            return 2
+        run_gui(cfg)
+    elif args.cmd == "serve":
         if args.host:
             cfg["host"] = args.host
         if args.port:

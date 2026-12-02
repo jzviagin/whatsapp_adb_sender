@@ -24,6 +24,7 @@ class MemoryBuffer(logging.Handler):
     def __init__(self, capacity):
         super().__init__(logging.DEBUG)
         self.lines = collections.deque(maxlen=capacity)
+        self.count = 0                     # total lines ever added
         self._guard = threading.Lock()
 
     def emit(self, record):
@@ -34,6 +35,14 @@ class MemoryBuffer(logging.Handler):
             return
         with self._guard:
             self.lines.append(line)
+            self.count += 1
+
+    def since(self, seen):
+        """Lines added after `seen` total lines. Returns (new_total, lines)."""
+        with self._guard:
+            new = self.count - seen
+            items = list(self.lines)[-new:] if new > 0 else []
+            return self.count, items
 
     def tail(self, n):
         with self._guard:
