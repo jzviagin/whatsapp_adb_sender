@@ -460,6 +460,56 @@ class SearchResultTests(unittest.TestCase):
         self.assertEqual(ctx.exception.extra["reason"], "element_missing")
 
 
+class ChatPromptTests(unittest.TestCase):
+    def test_trust_prompt_and_disappearing_notice_are_accepted(self):
+        trust = [node(text="Do you trust this person?", bounds=(0, 1200, 1080, 1300)),
+                 node(rid=f"{PKG}:id/primary_button", text="Continue to chat", bounds=(50, 2000, 1030, 2100)),
+                 node(rid=f"{PKG}:id/secondary_button", text="Cancel chat", bounds=(50, 2150, 1030, 2250))]
+        ephemeral = [node(text="Disappearing messages are on in this chat", bounds=(0, 1200, 1080, 1300)),
+                     node(rid=f"{PKG}:id/ephemeral_nux_ok", text="OK", bounds=(50, 2000, 1030, 2100))]
+        phone = make_phone(RESULT_ON_WA, screens={"trust": trust, "ephemeral": ephemeral},
+                           on_tap={("results", "Dana"): "trust",
+                                   ("trust", "Continue to chat"): "ephemeral",
+                                   ("ephemeral", f"{PKG}:id/ephemeral_nux_ok"): "chat"})
+        code, body = make_driver(phone).send("+972501234567", "Hi", 30)
+        self.assertEqual((code, body["status"], body["whatsapp_restarts"]), (200, "sent", 0))
+        self.assertEqual(phone.sent, ["Hi"])
+
+
+class NoResultsTests(unittest.TestCase):
+    NO_RESULTS = SEARCHING + [node(rid=f"{PKG}:id/contactpicker_row_name",
+                                   text="No results found for '+972501234567'",
+                                   bounds=(200, 300, 800, 400))] + ACTION_ROWS
+
+    def test_transient_no_results_is_not_tapped_and_search_is_redone(self):
+        # first search sticks on "No results found"; after a restart the contact shows up
+        searches = {"n": 0}
+
+        def typed(p):
+            searches["n"] += 1
+            p.state = "no_results" if searches["n"] == 1 else "results"
+        phone = make_phone(RESULT_ON_WA, screens={"no_results": self.NO_RESULTS},
+                           on_tap={("no_results", "No results found for '+972501234567'"): "broken"})
+        phone.on_text = {"search": typed}
+        orig = phone.shell
+
+        def shell(*args):
+            if args[:2] == ("input", "text") and phone.state == "search":
+                typed(phone)
+                return ""
+            return orig(*args)
+        phone.shell = shell
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"], body["whatsapp_restarts"]), (200, "sent", 1))
+        self.assertNotIn("broken", [phone.state])
+
+    def test_persistent_no_results_is_not_on_whatsapp_after_one_retry(self):
+        phone = make_phone(self.NO_RESULTS)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"], body["whatsapp_restarts"]), (404, "not_on_whatsapp", 1))
+        self.assertEqual(phone.sent, [])
+
+
 class RestartTests(unittest.TestCase):
     def flaky_phone(self, failures):
         """Tapping the contact leaves WhatsApp on a broken screen `failures` times."""

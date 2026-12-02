@@ -63,6 +63,7 @@ class WhatsAppDriver:
         self.today = today
         self.log = logging.LoggerAdapter(logger, {"device": serial or "-"})
         self.last_xml = None
+        self.no_results_retried = False
 
     # ---------- low-level helpers ----------
 
@@ -240,16 +241,22 @@ class WhatsAppDriver:
                                    self.cfg["screen_timeout"], "the search box")
         self.type_text(number)
 
-        # Results can take a moment (WhatsApp may look the number up online).
+        # Results can take a moment (WhatsApp may look the number up online). While it
+        # does, it can show "No results found" - that is not an answer yet.
         try:
-            screen = self.wait_for(lambda s: self._whatsapp_rows(s) or s.first(self.sel["no_results"]),
-                                   self.cfg["search_timeout"], "search results")
+            screen = self.wait_for(self._search_finished, self.cfg["search_timeout"], "search results")
         except SendError:
             screen = self.screen()
             if not (screen.has_package(self.pkg) and screen.first(self.sel["search_field"])):
                 # WhatsApp was closed or replaced mid-search: that says nothing about the number
                 raise ui_error("WhatsApp left the search screen before results appeared "
                                f"(screen shows: {screen.describe(300)})", reason="search_interrupted")
+            if screen.first(self.sel["no_results"]) and not self.no_results_retried:
+                # WhatsApp sometimes stays on "No results found" for a number that is on
+                # WhatsApp; restarting it has fixed that every time. Retry once.
+                self.no_results_retried = True
+                raise ui_error("WhatsApp still shows 'No results found'; restarting it to search "
+                               "again", reason="no_results_retry")
             self.log.info("no search results")
             return None
         self.sleep(self.cfg["poll_interval"])       # let the list settle, then read again
@@ -262,6 +269,27 @@ class WhatsAppDriver:
             return None
         return rows[0], rows[0].text
 
+    def open_chat(self, row, name):
+        """Tap the contact and wait for the chat, answering WhatsApp's prompts on the way."""
+        self.tap(row, f"contact {name!r}")
+        for _ in range(4):
+            chat = self.wait_for(lambda s: s.first(self.sel["message_entry"])
+                                 or s.first(self.sel["chat_prompt_buttons"]),
+                                 self.cfg["screen_timeout"], "the chat to open")
+            button = chat.first(self.sel["chat_prompt_buttons"])
+            if button is None:
+                self.log.info("chat with %r is open", name)
+                return chat
+            self.log.info("WhatsApp asks before opening the chat (%s); tapping %r",
+                          chat.describe(200), button.text)
+            self.tap(button, button.text)
+        raise ui_error("the chat did not open: WhatsApp keeps showing prompts", reason="chat_prompts")
+
+    def _search_finished(self, screen):
+        """A WhatsApp contact, or the number listed with an Invite button / under 'Invite'."""
+        return bool(self._whatsapp_rows(screen) or screen.find(self.sel["invite_button"])
+                    or screen.find(self.sel["invite_header"]))
+
     def _whatsapp_rows(self, screen):
         """Contact rows that are WhatsApp users (not in the 'Invite' section)."""
         rows = screen.find(self.sel["contact_row_name"])
@@ -270,7 +298,7 @@ class WhatsAppDriver:
         invite_buttons = screen.find(self.sel["invite_button"])
         actions = screen.find(self.sel["action_rows"])
         actions_top = min((a.top for a in actions), default=None)
-        action_ids = set(map(id, actions))
+        action_ids = set(map(id, actions + screen.find(self.sel["no_results"])))
         result = []
         for row in rows:
             if id(row) in action_ids:
@@ -385,6 +413,7 @@ class WhatsAppDriver:
         self.check_text_input_possible(message)
 
         restarts = self.cfg["whatsapp_restarts"]
+        self.no_results_retried = False
         for attempt in range(restarts + 1):
             self.send_tapped = False
             try:
@@ -441,10 +470,7 @@ class WhatsAppDriver:
             self.back()
             return 404, {"status": "not_on_whatsapp"}
         row, name = found
-        self.tap(row, f"contact {name!r}")
-        chat = self.wait_for(lambda s: s.first(self.sel["message_entry"]),
-                             self.cfg["screen_timeout"], "the chat to open")
-        self.log.info("chat with %r is open", name)
+        chat = self.open_chat(row, name)
 
         if skip_days > 0:
             last = self.last_exchange_date(chat)

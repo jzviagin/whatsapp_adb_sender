@@ -74,6 +74,9 @@ DEFAULT_CONFIG = {
         "contact_row_name": [{"id": "{pkg}:id/contactpicker_row_name"}],
         "invite_header": [{"text": "^invite to whatsapp$"}],
         "invite_button": [{"text": "^invite$"}, {"id": "{pkg}:id/invite"}],
+        # prompts WhatsApp may show before a chat opens; the matching button is tapped
+        # ("Do you trust this person?" -> Continue to chat; disappearing messages -> OK)
+        "chat_prompt_buttons": [{"text": "^continue to chat$"}, {"id": "{pkg}:id/ephemeral_nux_ok"}],
         # Rows in the New-chat list that look like contacts but are actions. Results end
         # where the first of these appears; they are never tapped as a contact.
         "action_rows": [{"text": "^share invite link$"}, {"text": "^contacts help$"},

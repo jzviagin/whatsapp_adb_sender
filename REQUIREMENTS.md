@@ -76,10 +76,15 @@ the flow works on any screen size/resolution without hard-coded positions.
 4. Read the search results:
    - a matching contact listed as a WhatsApp contact → on WhatsApp;
    - only matches under "Invite to WhatsApp", or no matches → `not_on_whatsapp`;
+   - "No results found" can show while WhatsApp is still looking the number up; it is
+     never treated as a contact. If it stays, WhatsApp is restarted and the search
+     redone once; still "No results" → `not_on_whatsapp`;
    - `not_on_whatsapp` is only answered while the search screen is still showing. If
      WhatsApp was closed or replaced during the search, that is a WhatsApp failure
      (restart, see 4a), never `not_on_whatsapp`.
-5. Tap the contact to open the chat.
+5. Tap the contact to open the chat. Prompts WhatsApp shows first are accepted:
+   "Do you trust this person?" → **Continue to chat**; "Disappearing messages are on
+   in this chat" → **OK**.
 6. If `skip_if_contacted_within_days` > 0: **read the chat screen** to find out if
    a conversation exists and when it was last active:
    - no message bubbles → no previous conversation. A date header with only a
