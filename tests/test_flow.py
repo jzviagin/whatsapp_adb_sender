@@ -352,6 +352,35 @@ class ScrollAndDebugTests(unittest.TestCase):
         self.assertIn("result: skipped", text)
 
 
+ACTION_ROWS = [node(rid=f"{PKG}:id/contactpicker_row_name", text="Share invite link", bounds=(200, 900, 800, 980)),
+               node(rid=f"{PKG}:id/contactpicker_row_name", text="Contacts help", bounds=(200, 1000, 800, 1080))]
+
+
+class SearchResultTests(unittest.TestCase):
+    def test_number_with_invite_button_is_not_on_whatsapp_despite_action_rows(self):
+        result = SEARCHING + [
+            node(rid=f"{PKG}:id/contactpicker_row_name", text="+972 53-754-9306", bounds=(200, 300, 800, 400)),
+            node(text="Invite", bounds=(850, 300, 1050, 400))] + ACTION_ROWS
+        phone = make_phone(result, on_tap={("results", "Share invite link"): "share_sheet"},
+                           screens={"share_sheet": [node(text="Messages", package="android")]})
+        code, body = make_driver(phone).send("+972537549306", "Hi")
+        self.assertEqual((code, body["status"]), (404, "not_on_whatsapp"))
+        self.assertEqual(getattr(phone, "force_stops", 0), 0)
+        self.assertNotEqual(phone.state, "share_sheet")
+
+    def test_contact_chosen_not_action_row(self):
+        phone = make_phone(RESULT_ON_WA + ACTION_ROWS)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["contact_name"]), (200, "Dana"))
+
+    def test_foreign_screen_is_closed_before_launching(self):
+        phone = make_phone(RESULT_ON_WA, screens={"launcher": [node(text="Messages", package="android")]})
+        code, _ = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(code, 200)
+        keys = [e[1] for e in phone.log if e[0] == "key"]
+        self.assertIn("KEYCODE_HOME", keys)
+
+
 class RestartTests(unittest.TestCase):
     def flaky_phone(self, failures):
         """Tapping the contact leaves WhatsApp on a broken screen `failures` times."""
@@ -411,7 +440,9 @@ class RestartTests(unittest.TestCase):
         self.assertIn("Update WhatsApp", ctx.exception.detail)
         self.assertEqual(phone.force_stops, 3)
         backs = sum(1 for e in phone.log if e[:2] == ("key", "KEYCODE_BACK"))
-        self.assertEqual(backs, 4)                      # one Back per attempt, not five
+        # one Back per attempt on the stuck screen (4), plus one per restart (3) to close
+        # whatever is in front before WhatsApp is launched again - not five per attempt
+        self.assertEqual(backs, 7)
         self.assertIn("screen shows: 'Update WhatsApp'", "\n".join(logs.output))
 
     def test_leftover_draft_is_cleared_before_typing(self):

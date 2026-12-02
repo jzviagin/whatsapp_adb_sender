@@ -164,7 +164,13 @@ class WhatsAppDriver:
             if self._is_locked(screen):
                 raise device_unavailable("phone is locked; unlock it or disable the screen lock")
             if not screen.has_package(self.pkg):
-                self.log.info("launching WhatsApp")
+                # Something else is in front (another app, a share sheet, a dialog). Back
+                # closes dialogs/share sheets that would stay on top of WhatsApp, Home
+                # leaves other apps; then WhatsApp is launched.
+                self.log.info("WhatsApp is not in front (screen shows: %s); closing it and "
+                              "launching WhatsApp", screen.describe(300))
+                self.back()
+                self.key("KEYCODE_HOME")
                 self.pause()
                 self.adb.shell("monkey", "-p", self.pkg,
                                "-c", "android.intent.category.LAUNCHER", "1")
@@ -225,8 +231,15 @@ class WhatsAppDriver:
         headers = screen.find(self.sel["invite_header"])
         invite_top = min((h.top for h in headers), default=None)
         invite_buttons = screen.find(self.sel["invite_button"])
+        actions = screen.find(self.sel["action_rows"])
+        actions_top = min((a.top for a in actions), default=None)
+        action_ids = set(map(id, actions))
         result = []
         for row in rows:
+            if id(row) in action_ids:
+                continue                    # "Share invite link", "Contacts help"...
+            if actions_top is not None and row.top >= actions_top:
+                continue                    # search results end where the action rows start
             if invite_top is not None and row.top > invite_top:
                 continue
             cy = row.center[1]

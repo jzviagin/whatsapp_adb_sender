@@ -72,6 +72,11 @@ DEFAULT_CONFIG = {
         "contact_row_name": [{"id": "{pkg}:id/contactpicker_row_name"}],
         "invite_header": [{"text": "^invite to whatsapp$"}],
         "invite_button": [{"text": "^invite$"}, {"id": "{pkg}:id/invite"}],
+        # Rows in the New-chat list that look like contacts but are actions. Results end
+        # where the first of these appears; they are never tapped as a contact.
+        "action_rows": [{"text": "^share invite link$"}, {"text": "^contacts help$"},
+                        {"text": "^invite (friends|to whatsapp)"}, {"text": "^new (group|contact|community)$"},
+                        {"text": "^message yourself"}],
         "no_results": [{"text": "^no results"}],
         "message_entry": [{"id": "{pkg}:id/entry"}],
         "send_button": [{"id": "{pkg}:id/send"}, {"desc": "^send$"}],
