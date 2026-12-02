@@ -79,6 +79,8 @@ class WhatsAppDriver:
             found = [name for name, sel in self.sel.items() if screen.find(sel)]
             self.log.debug("screen read: %d elements, recognised: %s",
                            len(screen.nodes), ", ".join(found) or "nothing")
+            if not found:
+                self.log.debug("screen shows: %s", screen.describe())
         return screen
 
     def wait_for(self, predicate, timeout, what):
@@ -152,8 +154,13 @@ class WhatsAppDriver:
     def go_home(self):
         """Bring WhatsApp to its Chats screen and return that screen."""
         self.key("KEYCODE_WAKEUP")
+        previous = None
         for _ in range(self.cfg["home_attempts"]):
             screen = self.screen()
+            if previous is not None and screen.signature() == previous:
+                # Back changed nothing: a screen we cannot leave this way (popup, notice...).
+                raise ui_error("WhatsApp is stuck on a screen that Back does not close. "
+                               f"Screen shows: {screen.describe(400)}", reason="unknown_screen")
             if self._is_locked(screen):
                 raise device_unavailable("phone is locked; unlock it or disable the screen lock")
             if not screen.has_package(self.pkg):
@@ -176,7 +183,9 @@ class WhatsAppDriver:
                 if screen.first(self.sel["new_chat"]):
                     self.log.info("on the Chats screen")
                     return screen
-            self.log.info("not on the Chats screen yet, pressing Back")
+            self.log.info("not on the Chats screen yet (screen shows: %s); pressing Back",
+                          screen.describe(600))
+            previous = screen.signature()
             self.back()
         raise ui_error("could not reach the WhatsApp Chats screen")
 

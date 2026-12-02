@@ -401,6 +401,19 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status, "device_unavailable")
         self.assertEqual(sum(1 for e in phone.log if e[:2] == ("shell", "am")), 0)
 
+    def test_stuck_screen_detected_quickly_and_restarted(self):
+        phone = make_phone(RESULT_ON_WA, screens={"home": [
+            node(text="Update WhatsApp", bounds=(0, 300, 1080, 400)),
+            node(text="UPDATE", rid="android:id/button1", bounds=(700, 900, 1000, 1000))]})
+        with self.assertRaises(SendError) as ctx, self.assertLogs("wa_sender", "INFO") as logs:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.extra["reason"], "unknown_screen")
+        self.assertIn("Update WhatsApp", ctx.exception.detail)
+        self.assertEqual(phone.force_stops, 3)
+        backs = sum(1 for e in phone.log if e[:2] == ("key", "KEYCODE_BACK"))
+        self.assertEqual(backs, 4)                      # one Back per attempt, not five
+        self.assertIn("screen shows: 'Update WhatsApp'", "\n".join(logs.output))
+
     def test_leftover_draft_is_cleared_before_typing(self):
         phone = make_phone(RESULT_ON_WA)
         phone.entry_text = "half typed from last time"

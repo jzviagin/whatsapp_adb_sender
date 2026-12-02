@@ -76,3 +76,24 @@ class Screen:
 
     def has_package(self, package):
         return any(n.package == package for n in self.nodes)
+
+    def describe(self, limit=1500):
+        """Short human-readable summary of what is on screen: texts, descriptions, ids."""
+        parts = []
+        for n in self.nodes:
+            bits = []
+            if n.text.strip():
+                bits.append(repr(n.text.strip()[:80]))
+            if n.desc.strip():
+                bits.append(f"desc={n.desc.strip()[:80]!r}")
+            if n.rid and bits:
+                bits.append(f"id={n.rid.split('/')[-1]}")
+            elif n.rid and n.cls.endswith(("Button", "EditText", "ImageView")):
+                bits.append(f"id={n.rid.split('/')[-1]}")
+            if bits:
+                parts.append(" ".join(bits))
+        text = " | ".join(parts) or "(no text or descriptions on screen)"
+        return text if len(text) <= limit else text[:limit] + "..."
+
+    def signature(self):
+        return [(n.text, n.desc, n.rid, n.bounds) for n in self.nodes]
