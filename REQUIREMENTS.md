@@ -105,6 +105,8 @@ the flow works on any screen size/resolution without hard-coded positions.
    If the last exchange is too recent → `skipped` (nothing typed, no draft left).
 7. Tap the message box, type the message, verify it was typed, tap **Send**.
 8. Confirm the message box was cleared → `sent`.
+9. Leave the chat (Back) right after sending, and also after a skip. Best effort:
+   failing to leave does not change the result.
 
 ## 4a. Recovering from WhatsApp failures
 

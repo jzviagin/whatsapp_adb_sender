@@ -479,6 +479,7 @@ class WhatsAppDriver:
                 self.log.info("last message: %s (%d day(s) ago)", last.isoformat(), days_ago)
                 if days_ago < skip_days:
                     self.log.info("result: skipped, last message %d day(s) ago < %d", days_ago, skip_days)
+                    self.leave_chat()
                     return 409, {"status": "skipped", "reason": "recent_conversation",
                                  "contact_name": name,
                                  "last_message_date": last.isoformat(), "days_ago": days_ago}
@@ -522,7 +523,21 @@ class WhatsAppDriver:
                            "or may not have been sent (not retried to avoid sending twice)",
                            reason="send_unconfirmed")
         self.log.info("result: sent to %s (%s)", number, name)
+        self.leave_chat()
         return 200, {"status": "sent", "contact_name": name}
+
+    def leave_chat(self):
+        """Best effort: press Back until the chat is closed (the first Back may only hide
+        the keyboard). Never turns a finished send into an error."""
+        try:
+            for _ in range(3):
+                self.back()
+                if not self.screen().first(self.sel["message_entry"]):
+                    self.log.info("left the chat")
+                    return
+            self.log.warning("still in the chat after pressing Back 3 times")
+        except Exception as e:
+            self.log.warning("could not leave the chat: %s", e)
 
     def _entry_text(self, entry):
         """Text in the message box, ignoring the grey placeholder ("Message")."""

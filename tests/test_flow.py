@@ -197,6 +197,18 @@ class SendFlowTests(unittest.TestCase):
         self.assertTrue(d.pauses)
         self.assertTrue(all(p == (0.7, 1.6) for p in d.pauses))
 
+    def test_leaves_chat_after_sending(self):
+        phone = make_phone(RESULT_ON_WA)
+        code, _ = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(code, 200)
+        self.assertNotEqual(phone.state, "chat")
+
+    def test_leaves_chat_after_skipping(self):
+        phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Yesterday", 1500), bubble(1600)])
+        code, _ = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(code, 409)
+        self.assertNotEqual(phone.state, "chat")
+
     def test_not_on_whatsapp_invite_section(self):
         phone = make_phone(RESULT_INVITE)
         code, body = make_driver(phone).send("+972501234567", "Hi")
