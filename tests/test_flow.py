@@ -88,6 +88,9 @@ class FakePhone:
         self.log.append(("shell",) + args)
         if args[:2] == ("monkey", "-p"):
             self.state = "home"
+        elif args[:2] == ("am", "force-stop"):
+            self.state = "launcher"
+            self.force_stops = getattr(self, "force_stops", 0) + 1
         elif args[:2] == ("input", "text"):
             text = args[2].replace("%s", " ")
             if self.state == "chat" or self.state.startswith("chat"):
@@ -292,7 +295,7 @@ class ScrollAndDebugTests(unittest.TestCase):
     def test_stops_when_scrolling_changes_nothing(self):
         phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
         with self.assertRaises(SendError) as ctx:
-            make_driver(phone).send("+972501234567", "Hi", 7)
+            make_driver(phone, whatsapp_restarts=0).send("+972501234567", "Hi", 7)
         self.assertEqual(ctx.exception.http_status, 500)
         self.assertEqual(ctx.exception.extra["reason"], "last_message_date_not_found")
         self.assertEqual(sum(e[0] == "swipe" for e in phone.log), 1)
@@ -306,7 +309,7 @@ class ScrollAndDebugTests(unittest.TestCase):
         phone = make_phone(RESULT_ON_WA, chat_extra=[], on_tap={("chat", "swipe"): scroll},
                            screens={"chat": lambda p: chat_screen([bubble(500 + counter["n"])])(p)})
         with self.assertRaises(SendError):
-            make_driver(phone, max_scrolls=3).send("+972501234567", "Hi", 7)
+            make_driver(phone, max_scrolls=3, whatsapp_restarts=0).send("+972501234567", "Hi", 7)
         self.assertEqual(counter["n"], 3)
 
     def test_keeps_scrolling_until_header(self):
@@ -334,7 +337,7 @@ class ScrollAndDebugTests(unittest.TestCase):
         phone = make_phone(RESULT_ON_WA, chat_extra=[bubble(500)])
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SendError):
-                make_driver(phone, debug_dir=tmp).send("+972501234567", "Hi", 7)
+                make_driver(phone, debug_dir=tmp, whatsapp_restarts=0).send("+972501234567", "Hi", 7)
             files = sorted(os.listdir(tmp))
         self.assertEqual(len(files), 2)
         self.assertTrue(files[0].endswith("_last_message_date_not_found.png"))
@@ -347,6 +350,68 @@ class ScrollAndDebugTests(unittest.TestCase):
         text = "\n".join(logs.output)
         self.assertIn("date headers on screen: ['Yesterday']", text)
         self.assertIn("result: skipped", text)
+
+
+class RestartTests(unittest.TestCase):
+    def flaky_phone(self, failures):
+        """Tapping the contact leaves WhatsApp on a broken screen `failures` times."""
+        state = {"left": failures}
+
+        def open_chat(p):
+            if state["left"] > 0:
+                state["left"] -= 1
+                p.state = "broken"
+            else:
+                p.state = "chat"
+        return make_phone(RESULT_ON_WA, on_tap={("results", "Dana"): open_chat},
+                          screens={"broken": [node(text="Something went wrong")]})
+
+    def test_restarts_whatsapp_and_succeeds(self):
+        phone = self.flaky_phone(2)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"], body["whatsapp_restarts"]), (200, "sent", 2))
+        self.assertEqual(phone.force_stops, 2)
+        self.assertEqual(phone.sent, ["Hi"])
+
+    def test_gives_up_after_three_restarts(self):
+        phone = self.flaky_phone(99)
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.http_status, 504)
+        self.assertEqual(ctx.exception.extra["whatsapp_restarts"], 3)
+        self.assertEqual(phone.force_stops, 3)
+        self.assertEqual(phone.sent, [])
+
+    def test_no_restart_after_send_tapped(self):
+        def send_does_nothing(p):
+            p.sent.append("tapped")             # box never clears
+        phone = make_phone(RESULT_ON_WA, on_tap={("chat", f"{PKG}:id/send"): send_does_nothing})
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.extra["reason"], "send_unconfirmed")
+        self.assertEqual(getattr(phone, "force_stops", 0), 0)
+        self.assertEqual(phone.sent, ["tapped"])  # tapped exactly once
+
+    def test_bad_input_and_locked_phone_not_restarted(self):
+        phone = make_phone(RESULT_ON_WA, screens={"launcher": [
+            node(rid="com.android.systemui:id/keyguard_root_view", package="com.android.systemui")]})
+        phone.shell = lambda *a: ""
+        with self.assertRaises(SendError) as ctx:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.status, "device_unavailable")
+        self.assertEqual(sum(1 for e in phone.log if e[:2] == ("shell", "am")), 0)
+
+    def test_leftover_draft_is_cleared_before_typing(self):
+        phone = make_phone(RESULT_ON_WA)
+        phone.entry_text = "half typed from last time"
+        code, _ = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(code, 200)
+        self.assertEqual(phone.sent, ["Hi"])
+
+    def test_placeholder_is_not_a_draft(self):
+        phone = make_phone(RESULT_ON_WA)            # empty box shows "Message"
+        make_driver(phone).send("+972501234567", "Hi")
+        self.assertFalse(any("KEYCODE_DEL" in e for e in phone.log))
 
 
 class LoggingTests(unittest.TestCase):

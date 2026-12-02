@@ -35,6 +35,8 @@ DEFAULT_CONFIG = {
     "swipe_duration_ms": 1000,     # slow swipe, so the list does not fling past a header
     "swipe_fraction": 0.4,         # scroll ~40% of the screen height per swipe
     "home_attempts": 5,
+    "whatsapp_restarts": 3,        # if operating WhatsApp fails: force-stop it and start over (max times)
+    "entry_placeholder": "message|type a message",   # grey text shown in an empty message box
 
     # Logging is always on: everything (every adb call, screen read, tap, pause...) goes
     # to the console, a rotating log file and an in-memory buffer served at GET /logs.

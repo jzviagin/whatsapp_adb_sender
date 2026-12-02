@@ -293,17 +293,48 @@ class WhatsAppDriver:
     # ---------- the whole job ----------
 
     def send(self, number, message, skip_if_contacted_within_days=0):
+        """Send one message. If operating WhatsApp fails, force-stop it and start over,
+        up to `whatsapp_restarts` times - but never once Send may have been tapped."""
+        number = normalize_number(number)
+        if not isinstance(message, str) or not message.strip():
+            raise bad_input("message must be a non-empty string")
         try:
-            return self._send(number, message, skip_if_contacted_within_days)
-        except SendError as e:
-            self.log.error("%s: %s", e.status, e.detail)
-            if e.http_status >= 500:
-                self.save_debug(e.extra.get("reason") or e.status)
-            raise
-        except Exception:
-            self.log.exception("unexpected failure")
-            self.save_debug("exception")
-            raise
+            skip_days = int(skip_if_contacted_within_days or 0)
+        except (TypeError, ValueError):
+            raise bad_input("skip_if_contacted_within_days must be an integer")
+        if skip_days < 0:
+            raise bad_input("skip_if_contacted_within_days must be >= 0")
+        self.check_text_input_possible(message)
+
+        restarts = self.cfg["whatsapp_restarts"]
+        for attempt in range(restarts + 1):
+            self.send_tapped = False
+            try:
+                code, body = self._send(number, message, skip_days)
+                body["whatsapp_restarts"] = attempt
+                return code, body
+            except SendError as e:
+                self.log.error("%s: %s", e.status, e.detail)
+                if e.http_status >= 500:
+                    self.save_debug(e.extra.get("reason") or e.status)
+                retryable = e.http_status in (500, 504) and not self.send_tapped
+                if not retryable or attempt == restarts:
+                    e.extra["whatsapp_restarts"] = attempt
+                    if retryable:
+                        self.log.error("giving up after %d WhatsApp restart(s)", attempt)
+                    raise
+                self.log.warning("WhatsApp did not behave as expected; force-stopping and "
+                                 "restarting it (restart %d/%d)", attempt + 1, restarts)
+                self.restart_whatsapp()
+            except Exception:
+                self.log.exception("unexpected failure")
+                self.save_debug("exception")
+                raise
+
+    def restart_whatsapp(self):
+        self.pause()
+        self.adb.shell("am", "force-stop", self.pkg)
+        self.log.info("WhatsApp force-stopped; it will be reopened")
 
     def save_debug(self, label):
         """Save the last screen layout and a screenshot to debug_dir, if configured."""
@@ -323,18 +354,7 @@ class WhatsAppDriver:
         except Exception as e:
             self.log.warning("could not save debug files: %s", e)
 
-    def _send(self, number, message, skip_if_contacted_within_days=0):
-        number = normalize_number(number)
-        if not isinstance(message, str) or not message.strip():
-            raise bad_input("message must be a non-empty string")
-        try:
-            skip_days = int(skip_if_contacted_within_days or 0)
-        except (TypeError, ValueError):
-            raise bad_input("skip_if_contacted_within_days must be an integer")
-        if skip_days < 0:
-            raise bad_input("skip_if_contacted_within_days must be >= 0")
-        self.check_text_input_possible(message)
-
+    def _send(self, number, message, skip_days):
         self.log.info("--- sending to %s (skip if contacted within %d days)", number, skip_days)
         self.go_home()
         found = self.find_contact(number)
@@ -364,6 +384,15 @@ class WhatsAppDriver:
         if entry is None:
             raise ui_error("message box not found in the chat")
         self.tap(entry, "message box")
+        draft = self._entry_text(entry)
+        if draft:
+            # e.g. left over from an earlier attempt (WhatsApp keeps drafts after a restart)
+            self.log.info("message box already contains %d characters; clearing it", len(draft))
+            self._clear_entry(len(draft))
+            chat = self.screen()
+            entry = chat.first(self.sel["message_entry"])
+            if entry is None or self._entry_text(entry):
+                raise ui_error("could not clear the text already in the message box; nothing sent")
         self.type_text(message)
 
         chat = self.screen()
@@ -377,13 +406,26 @@ class WhatsAppDriver:
         if send_button is None:
             self._clear_entry(len(message) + len(typed))
             raise ui_error("send button not found; nothing sent")
+        self.send_tapped = True          # from here on never retry: it could send twice
         self.tap(send_button, "Send")
 
-        self.wait_for(lambda s: (lambda e: e is not None and e.text.strip() != typed.strip())(
-                          s.first(self.sel["message_entry"])),
-                      self.cfg["screen_timeout"], "the message to be sent")
+        try:
+            self.wait_for(lambda s: (lambda e: e is not None and e.text.strip() != typed.strip())(
+                              s.first(self.sel["message_entry"])),
+                          self.cfg["screen_timeout"], "the message to be sent")
+        except SendError:
+            raise ui_error("Send was tapped but the message box did not clear; the message may "
+                           "or may not have been sent (not retried to avoid sending twice)",
+                           reason="send_unconfirmed")
         self.log.info("result: sent to %s (%s)", number, name)
         return 200, {"status": "sent", "contact_name": name}
+
+    def _entry_text(self, entry):
+        """Text in the message box, ignoring the grey placeholder ("Message")."""
+        text = entry.text.strip()
+        if not text or re.fullmatch(self.cfg["entry_placeholder"], text, re.IGNORECASE):
+            return ""
+        return text
 
     def _clear_entry(self, count):
         """Best effort: delete the draft so nothing is left half-typed."""

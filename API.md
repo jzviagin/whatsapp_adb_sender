@@ -28,7 +28,9 @@ Request body:
 Example:
   {"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7, "device": "R58M123ABC"}
 
-Responses (always JSON with "status"; "number" echoed; "device" present once a phone was chosen):
+Responses (always JSON with "status"; "number" echoed; "device" present once a phone was chosen;
+"whatsapp_restarts" = how many times WhatsApp was force-stopped and the attempt restarted, 0-3,
+present once the phone was operated):
   200 {"status":"sent", "contact_name":"Dana", "number":"...", "device":"..."}
   409 {"status":"skipped", "reason":"recent_conversation", "contact_name":"Dana",
        "last_message_date":"2026-11-28", "days_ago":3, "number":"...", "device":"..."}
@@ -40,14 +42,19 @@ Responses (always JSON with "status"; "number" echoed; "device" present once a p
   500 {"status":"error", "detail":"...", "number":"...", "device":"..."}
        optional "reason": "last_message_date_not_found" | "last_message_date_unreadable"
        (skip check failed; nothing was sent)
+       or "reason": "send_unconfirmed": Send WAS tapped but sending could not be confirmed;
+       the message MAY have been sent. Do not resend automatically.
 
 Rules for the caller:
-  - Only 200 means the message was sent. Every other status means nothing was sent.
+  - Only 200 means the message was sent. Every other status means nothing was sent,
+    except 500 with reason "send_unconfirmed" (may have been sent).
+  - The server already retries internally: if operating WhatsApp fails it force-stops
+    WhatsApp and starts over, up to 3 times. 500/504 are returned only after that.
   - 409 and 404 are final answers; do not retry.
   - 503 / 504 may be retried later. 400 needs the input fixed. 500 needs a human
     (check GET /logs).
-  - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap). Use a
-    client timeout of at least 180 s.
+  - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap), up to a
+    few minutes when WhatsApp has to be restarted. Use a client timeout of at least 600 s.
   - Each phone sends one message at a time; a request for a busy phone waits up to
     60 s for it, then 503.
 

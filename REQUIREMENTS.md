@@ -93,6 +93,20 @@ the flow works on any screen size/resolution without hard-coded positions.
 7. Tap the message box, type the message, verify it was typed, tap **Send**.
 8. Confirm the message box was cleared → `sent`.
 
+## 4a. Recovering from WhatsApp failures
+
+- If operating WhatsApp fails (an expected screen does not appear in time, an expected
+  element is missing, the chat date header cannot be found…), the attempt is
+  abandoned, WhatsApp is force-stopped (`am force-stop`) and the whole flow starts
+  over from step 1. Up to `whatsapp_restarts` (default **3**) restarts; then the
+  error is returned with `"whatsapp_restarts": 3`.
+- Never retried once **Send** has been tapped (a retry could send the message twice).
+  If sending cannot be confirmed after the tap: 500 `"reason": "send_unconfirmed"`.
+- Not retried: bad input (400), locked/unavailable phone (503), adb failures.
+- Before typing, any text already in the message box (e.g. a draft kept by WhatsApp
+  from an earlier attempt) is cleared; the grey placeholder ("Message") is ignored.
+- Every response from an operated phone includes `"whatsapp_restarts": N`.
+
 ## 5. Human-like pacing
 
 - Before **every UI interaction** (tap, typing, key press, swipe, app launch)
