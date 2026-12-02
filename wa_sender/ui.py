@@ -40,6 +40,9 @@ def _matches(node, matcher, pkg):
         if key == "id":
             if node.rid != value.replace("{pkg}", pkg):
                 return False
+        elif key == "id_re":
+            if not re.search(value.replace("{pkg}", pkg), node.rid):
+                return False
         elif key == "class":
             if node.cls != value:
                 return False

@@ -95,6 +95,8 @@ class WhatsAppDriver:
             self.sleep(self.cfg["poll_interval"])
 
     def tap(self, node, label=""):
+        if node is None:
+            raise ui_error(f"{label or 'element'} not found on the screen", reason="element_missing")
         self.pause()
         x, y = node.center
         self.log.info("tap %s at (%d, %d)", label or repr(node.text or node.desc or node.rid), x, y)
@@ -164,16 +166,8 @@ class WhatsAppDriver:
             if self._is_locked(screen):
                 raise device_unavailable("phone is locked; unlock it or disable the screen lock")
             if not screen.has_package(self.pkg):
-                # Something else is in front (another app, a share sheet, a dialog). Back
-                # closes dialogs/share sheets that would stay on top of WhatsApp, Home
-                # leaves other apps; then WhatsApp is launched.
-                self.log.info("WhatsApp is not in front (screen shows: %s); closing it and "
-                              "launching WhatsApp", screen.describe(300))
-                self.back()
-                self.key("KEYCODE_HOME")
-                self.pause()
-                self.adb.shell("monkey", "-p", self.pkg,
-                               "-c", "android.intent.category.LAUNCHER", "1")
+                self._leave_foreign_screen(screen)
+                self.launch_whatsapp()
                 screen = self.wait_for(
                     lambda s: s.has_package(self.pkg) or self._is_locked(s),
                     self.cfg["screen_timeout"], "WhatsApp to open")
@@ -195,6 +189,44 @@ class WhatsAppDriver:
             self.back()
         raise ui_error("could not reach the WhatsApp Chats screen")
 
+    def _leave_foreign_screen(self, screen):
+        """Something other than WhatsApp is in front: get to the home screen."""
+        if screen.find(self.sel["recents"]):
+            self.log.info("the recent-apps screen is open; pressing Home")
+            self.key("KEYCODE_HOME")
+        elif self._is_launcher(screen):
+            self.log.info("on the home screen")
+        else:
+            # another app, a share sheet, a dialog: Back closes dialogs/share sheets that
+            # would stay on top of WhatsApp, Home leaves other apps
+            self.log.info("WhatsApp is not in front (screen shows: %s); closing it",
+                          screen.describe(300))
+            self.back()
+            self.key("KEYCODE_HOME")
+
+    def _is_launcher(self, screen):
+        pattern = self.cfg["launcher_package"]
+        return bool(pattern) and any(n.package and re.search(pattern, n.package)
+                                     for n in screen.nodes if n.package != "android")
+
+    def launch_whatsapp(self):
+        """Start WhatsApp's main activity (falls back to monkey if it cannot be resolved)."""
+        self.pause()
+        component = None
+        try:
+            out = self.adb.shell("cmd", "package", "resolve-activity", "--brief",
+                                 "-c", "android.intent.category.LAUNCHER", self.pkg)
+            lines = [l.strip() for l in (out or "").splitlines() if "/" in l]
+            component = lines[-1] if lines else None
+        except Exception as e:
+            self.log.info("could not resolve WhatsApp's launch activity: %s", e)
+        if component:
+            self.log.info("launching WhatsApp (%s)", component)
+            self.adb.shell("am", "start", "-n", component)
+        else:
+            self.log.info("launching WhatsApp (monkey)")
+            self.adb.shell("monkey", "-p", self.pkg, "-c", "android.intent.category.LAUNCHER", "1")
+
     def find_contact(self, number):
         """From the Chats screen, search the number. Returns (row_node, name) or None."""
         screen = self.screen()
@@ -213,6 +245,11 @@ class WhatsAppDriver:
             screen = self.wait_for(lambda s: self._whatsapp_rows(s) or s.first(self.sel["no_results"]),
                                    self.cfg["search_timeout"], "search results")
         except SendError:
+            screen = self.screen()
+            if not (screen.has_package(self.pkg) and screen.first(self.sel["search_field"])):
+                # WhatsApp was closed or replaced mid-search: that says nothing about the number
+                raise ui_error("WhatsApp left the search screen before results appeared "
+                               f"(screen shows: {screen.describe(300)})", reason="search_interrupted")
             self.log.info("no search results")
             return None
         self.sleep(self.cfg["poll_interval"])       # let the list settle, then read again
@@ -270,27 +307,45 @@ class WhatsAppDriver:
     def _parse_date(self, text):
         return parse_divider(text, self.today(), self.cfg["words"], self.cfg["date_order"])
 
+    def _bubbles(self, screen):
+        return screen.find(self.sel["message_time"]) + screen.find(self.sel["message_text"])
+
     def last_exchange_date(self, screen):
         """Read the open chat. Returns the date of the newest message, or None if there are none.
 
-        Every day's messages start with a date header, so scrolling up always reaches one.
-        Scrolls until it does; if the screen stops changing first, that is a bug and is reported.
+        Only a date header with a message under it counts: WhatsApp also puts a header
+        (e.g. "Today") above notices such as "Messages are end-to-end encrypted" or
+        "This business uses a secure service from Meta", which are not messages.
+        The chat opens at its newest message; if no header is above it, scroll up until
+        one appears. Not finding one is a bug and is reported.
         """
         max_scrolls = self.cfg["max_scrolls"]
+        rejected = set()           # headers seen with no message under them
         for attempt in range(max_scrolls + 1):
             headers = self._date_headers(screen)
-            self.log.info("date headers on screen: %s", [n.text for n in headers] or "none")
-            if headers:
-                newest = headers[-1]
-                date = self._parse_date(newest.text)
+            bubbles = self._bubbles(screen)
+            self.log.info("date headers on screen: %s; messages on screen: %d",
+                          [n.text for n in headers] or "none", len(bubbles))
+            if attempt == 0 and not bubbles:
+                self.log.info("chat has no messages%s",
+                              " (only notices under the date header)" if headers else "")
+                return None
+            if attempt == 0:
+                newest = max(b.top for b in bubbles)
+                candidates = [h for h in headers if h.top < newest]
+            else:
+                # scrolling up brings new content in from the top; the first new header is
+                # the day of everything between it and the newest message
+                candidates = [h for h in headers if h.text.strip() not in rejected]
+            if candidates:
+                header = candidates[-1]
+                date = self._parse_date(header.text)
                 if date is None:
-                    raise ui_error(f"could not read chat date header {newest.text!r}; "
+                    raise ui_error(f"could not read chat date header {header.text!r}; "
                                    "check the phone language / 'words' and 'date_order' config",
                                    reason="last_message_date_unreadable")
                 return date
-            if attempt == 0 and not screen.find(self.sel["message_time"]):
-                self.log.info("chat has no messages")
-                return None
+            rejected.update(h.text.strip() for h in headers)
             if attempt == max_scrolls:
                 self.log.error("still no date header after %d scrolls (safety limit)", max_scrolls)
                 break
@@ -300,7 +355,8 @@ class WhatsAppDriver:
             distance = int(h * self.cfg["swipe_fraction"])
             y1 = int(h * 0.3)
             self.pause()
-            self.log.info("no date header visible, scrolling up (scroll %d)", attempt + 1)
+            self.log.info("no date header above the newest message, scrolling up (scroll %d)",
+                          attempt + 1)
             self.adb.swipe(w // 2, y1, w // 2, y1 + distance, self.cfg["swipe_duration_ms"])
             screen = self.screen()
             if [(n.text, n.desc, n.bounds) for n in screen.nodes] == before:

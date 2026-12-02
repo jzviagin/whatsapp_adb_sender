@@ -86,8 +86,10 @@ class FakePhone:
 
     def shell(self, *args):
         self.log.append(("shell",) + args)
-        if args[:2] == ("monkey", "-p"):
+        if args[:2] == ("monkey", "-p") or args[:3] == ("am", "start", "-n"):
             self.state = "home"
+        elif args[:3] == ("cmd", "package", "resolve-activity"):
+            return "priority=0 preferredOrder=0 match=0x108000\ncom.whatsapp/.Main\n"
         elif args[:2] == ("am", "force-stop"):
             self.state = "launcher"
             self.force_stops = getattr(self, "force_stops", 0) + 1
@@ -352,6 +354,38 @@ class ScrollAndDebugTests(unittest.TestCase):
         self.assertIn("result: skipped", text)
 
 
+    def test_today_header_above_business_notice_is_not_a_conversation(self):
+        # 054-6060140: no messages, only WhatsApp's notice under a "Today" header
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            divider("Today", 300),
+            node(text="This business uses a secure service from Meta to manage this chat.",
+                 bounds=(100, 360, 980, 500))])
+        code, body = make_driver(phone).send("+972546060140", "Hi", 30)
+        self.assertEqual((code, body["status"]), (200, "sent"))
+        self.assertEqual(phone.sent, ["Hi"])
+
+    def test_today_header_above_encryption_notice_after_old_messages(self):
+        # old messages, then a "Today" header with only a notice under it
+        phone = make_phone(RESULT_ON_WA, chat_extra=[
+            divider("1 October 2026", 300), bubble(400),
+            divider("Today", 1500),
+            node(text="Messages and calls are end-to-end encrypted.", bounds=(100, 1560, 980, 1700))])
+        code, body = make_driver(phone).send("+972501234567", "Hi", 30)
+        self.assertEqual((code, body["status"]), (200, "sent"))
+
+    def test_notice_header_ignored_after_scrolling(self):
+        # newest message has no header above it on screen; the notice's "Today" header
+        # stays visible after scrolling and must not be taken
+        phone = make_phone(
+            RESULT_ON_WA, chat_extra=[bubble(300), divider("Today", 1500)],
+            screens={"chat_up": chat_screen([divider("3 November 2026", 200), bubble(400),
+                                             bubble(1200), divider("Today", 1900)])},
+            on_tap={("chat", "swipe"): "chat_up", ("chat_up", f"{PKG}:id/send"): do_send})
+        code, body = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual((code, body["status"]), (200, "sent"))
+        self.assertTrue(any(e[0] == "swipe" for e in phone.log))
+
+
 ACTION_ROWS = [node(rid=f"{PKG}:id/contactpicker_row_name", text="Share invite link", bounds=(200, 900, 800, 980)),
                node(rid=f"{PKG}:id/contactpicker_row_name", text="Contacts help", bounds=(200, 1000, 800, 1080))]
 
@@ -379,6 +413,51 @@ class SearchResultTests(unittest.TestCase):
         self.assertEqual(code, 200)
         keys = [e[1] for e in phone.log if e[0] == "key"]
         self.assertIn("KEYCODE_HOME", keys)
+
+
+    def test_whatsapp_closed_during_search_is_not_404(self):
+        closed = {"n": 0}
+
+        def typed_then_closed(p):
+            # the first time, WhatsApp disappears right after the number is typed
+            if closed["n"] == 0:
+                closed["n"] += 1
+                p.state = "launcher"
+            else:
+                p.state = "results"
+        phone = make_phone(RESULT_ON_WA)
+        phone.on_text = {"search": typed_then_closed}
+        orig = phone.shell
+
+        def shell(*args):
+            if args[:2] == ("input", "text") and phone.state == "search":
+                phone.on_text["search"](phone)
+                return ""
+            return orig(*args)
+        phone.shell = shell
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["status"], body["whatsapp_restarts"]), (200, "sent", 1))
+
+    def test_recents_screen_is_left_with_home(self):
+        phone = make_phone(RESULT_ON_WA, screens={"launcher": [
+            node(rid="com.oplus.launcher:id/oplus_task_header_title", text="Mobile network",
+                 package="com.oplus.launcher"),
+            node(rid="com.oplus.launcher:id/btn_clear", text="Close all", package="com.oplus.launcher")]})
+        code, _ = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(code, 200)
+        keys = [e[1] for e in phone.log if e[0] == "key"]
+        self.assertIn("KEYCODE_HOME", keys)
+        self.assertIn(("shell", "am", "start", "-n", "com.whatsapp/.Main"), phone.log)
+
+    def test_missing_element_is_a_ui_error_not_a_crash(self):
+        # the Chats screen without the New chat button
+        phone = make_phone(RESULT_ON_WA, screens={"home": [node(text="Chats", bounds=(0, 2300, 270, 2400))]},
+                           on_tap={("home", "Chats"): "home"})
+        d = make_driver(phone, whatsapp_restarts=0)
+        d.go_home = lambda: phone.dump_ui()
+        with self.assertRaises(SendError) as ctx:
+            d.send("+972501234567", "Hi")
+        self.assertEqual(ctx.exception.extra["reason"], "element_missing")
 
 
 class RestartTests(unittest.TestCase):
@@ -440,10 +519,9 @@ class RestartTests(unittest.TestCase):
         self.assertIn("Update WhatsApp", ctx.exception.detail)
         self.assertEqual(phone.force_stops, 3)
         backs = sum(1 for e in phone.log if e[:2] == ("key", "KEYCODE_BACK"))
-        # per attempt (4): one Back to close whatever is in front before WhatsApp is
-        # launched (the phone starts outside WhatsApp) + one on the stuck screen = 8,
-        # not the five-per-attempt of before
-        self.assertEqual(backs, 8)
+        # per attempt (4): one Back on the stuck screen; none on the home screen
+        # before WhatsApp is launched
+        self.assertEqual(backs, 4)
         self.assertIn("screen shows: 'Update WhatsApp'", "\n".join(logs.output))
 
     def test_leftover_draft_is_cleared_before_typing(self):

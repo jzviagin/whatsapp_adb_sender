@@ -69,21 +69,29 @@ the flow works on any screen size/resolution without hard-coded positions.
 
 1. Wake the screen. If the lock screen is showing → `device_unavailable` (adb cannot unlock).
 2. Bring WhatsApp to its home screen (Chats tab). Press Back / relaunch if it is
-   on another screen.
+   on another screen. If another app is in front: on the recent-apps screen press
+   Home; on the home screen launch WhatsApp directly; otherwise Back + Home first.
+   WhatsApp is launched with `am start -n` on its launch activity (monkey as fallback).
 3. Tap **New chat**, tap **Search**, type the number.
 4. Read the search results:
    - a matching contact listed as a WhatsApp contact → on WhatsApp;
-   - only matches under "Invite to WhatsApp", or no matches → `not_on_whatsapp`.
+   - only matches under "Invite to WhatsApp", or no matches → `not_on_whatsapp`;
+   - `not_on_whatsapp` is only answered while the search screen is still showing. If
+     WhatsApp was closed or replaced during the search, that is a WhatsApp failure
+     (restart, see 4a), never `not_on_whatsapp`.
 5. Tap the contact to open the chat.
 6. If `skip_if_contacted_within_days` > 0: **read the chat screen** to find out if
    a conversation exists and when it was last active:
-   - no message bubbles → no previous conversation;
-   - otherwise the bottom-most date header ("Today", "Yesterday", weekday name,
-     or a date) is the date of the last exchange. Headers are found by the
+   - no message bubbles → no previous conversation. A date header with only a
+     WhatsApp notice under it ("Messages and calls are end-to-end encrypted",
+     "This business uses a secure service from Meta…") is **not** a conversation;
+   - otherwise the bottom-most date header above the newest message ("Today",
+     "Yesterday", weekday name, or a date) is the date of the last exchange. Headers are found by the
      `date_divider` selector, or, if that finds none, by any centred WhatsApp
      text that reads as a date and is not part of a message;
-   - every day's messages start with a date header, so if none is visible, keep
-     scrolling up until one appears. Swipes are slow and under half a screen so
+   - every day's messages start with a date header, so if none is above the newest
+     message, keep scrolling up until a new one appears (headers already seen with
+     no message under them are ignored). Swipes are slow and under half a screen so
      the list never flings past a header. If a scroll no longer changes the screen
      (top of chat) without a header, that is a bug → `last_message_date_not_found`
      error, nothing sent. `max_scrolls` (default 100) is only a safety net against

@@ -35,6 +35,8 @@ DEFAULT_CONFIG = {
     "swipe_duration_ms": 1000,     # slow swipe, so the list does not fling past a header
     "swipe_fraction": 0.4,         # scroll ~40% of the screen height per swipe
     "home_attempts": 5,
+    # package of the home screen app (regex); there WhatsApp is launched directly
+    "launcher_package": "launcher|home",
     "whatsapp_restarts": 3,        # if operating WhatsApp fails: force-stop it and start over (max times)
     "entry_placeholder": "message|type a message",   # grey text shown in an empty message box
 
@@ -83,6 +85,8 @@ DEFAULT_CONFIG = {
         "date_divider": [{"id": "{pkg}:id/conversation_row_date_divider"}],
         "message_time": [{"id": "{pkg}:id/date"}],
         "message_text": [{"id": "{pkg}:id/message_text"}],
+        # the recent-apps overview (OnePlus/OPPO "Close all", stock "Clear all")
+        "recents": [{"text": "^(close|clear) all$"}, {"id_re": "oplus_task|recents_view|:id/btn_clear$"}],
         "lock_screen": [{"id": "com.android.systemui:id/keyguard_root_view"},
                         {"id": "com.android.systemui:id/notification_panel"},
                         {"id": "com.android.systemui:id/lock_icon"},

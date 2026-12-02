@@ -50,7 +50,8 @@ Rules for the caller:
     except 500 with reason "send_unconfirmed" (may have been sent).
   - The server already retries internally: if operating WhatsApp fails it force-stops
     WhatsApp and starts over, up to 3 times. 500/504 are returned only after that.
-  - 409 and 404 are final answers; do not retry.
+  - 409 and 404 are final answers; do not retry. A chat that only holds WhatsApp notices
+    (encryption / business notice) counts as no conversation.
   - 503 / 504 may be retried later. 400 needs the input fixed. 500 needs a human
     (check GET /logs).
   - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap), up to a
