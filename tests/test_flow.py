@@ -440,9 +440,10 @@ class RestartTests(unittest.TestCase):
         self.assertIn("Update WhatsApp", ctx.exception.detail)
         self.assertEqual(phone.force_stops, 3)
         backs = sum(1 for e in phone.log if e[:2] == ("key", "KEYCODE_BACK"))
-        # one Back per attempt on the stuck screen (4), plus one per restart (3) to close
-        # whatever is in front before WhatsApp is launched again - not five per attempt
-        self.assertEqual(backs, 7)
+        # per attempt (4): one Back to close whatever is in front before WhatsApp is
+        # launched (the phone starts outside WhatsApp) + one on the stuck screen = 8,
+        # not the five-per-attempt of before
+        self.assertEqual(backs, 8)
         self.assertIn("screen shows: 'Update WhatsApp'", "\n".join(logs.output))
 
     def test_leftover_draft_is_cleared_before_typing(self):
