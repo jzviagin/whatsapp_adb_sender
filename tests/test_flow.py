@@ -271,6 +271,16 @@ class SendFlowTests(unittest.TestCase):
         self.assertEqual((code, body["whatsapp_restarts"]), (200, 1))
         self.assertEqual(phone.sent, ["שלום 👋\nמה נשמע"])
 
+    def test_screen_is_kept_on_during_long_adbkeyboard_typing(self):
+        # broadcasts don't restart the phone's screen timeout; with the screen off they get lost
+        phone = make_phone(RESULT_ON_WA, installed={"com.android.adbkeyboard"})
+        text = "\u05e9\u05dc" * 150                       # 300 characters, 27 s of pauses
+        self.assertEqual(make_driver(phone).send("+972501234567", text)[0], 200)
+        self.assertEqual(phone.sent, [text])
+        presses = phone.log.count(("key", "KEYCODE_SHIFT_LEFT"))
+        self.assertGreaterEqual(presses, 5)
+        self.assertLess(presses, 10)
+
     def test_mistyped_number_is_never_used(self):
         # the box lost the last digit: the listed contact may be someone else
         screen = [node(rid=f"{PKG}:id/search_src_text", text="+97250123456", bounds=(100, 50, 900, 150)),

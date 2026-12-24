@@ -67,6 +67,7 @@ DEFAULT_CONFIG = {
 
     "text_input": "auto",          # auto | input | adbkeyboard | gboard
                                    # gboard = tap the keys of the on-screen keyboard, emoji too
+    "typing_wake_interval": 5,     # seconds between Shift presses that keep the screen on (ADBKeyboard)
     "keyboard_switch_settle": 1.0, # after switching to ADBKeyboard, before typing
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",
 

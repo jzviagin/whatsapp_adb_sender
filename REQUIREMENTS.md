@@ -227,7 +227,10 @@ program falls back to `uiautomator dump`. `"fast_screen_reading": false` turns i
   and multi-part emoji are typed as one character. If it is missing the
   request fails with a clear error before anything is typed.
 
-### Gboard mode (`"text_input": "gboard"`, `--gboard`, or the checkbox in the window)
+While typing through ADBKeyboard, Shift is pressed every 5 s (`typing_wake_interval`): it
+types nothing but keeps the screen on, without which characters of a long message get lost.
+
+### Gboard mode (`"text_input": "gboard"`, `--gboard`, or the checkbox in the window, on by default there)
 
 - Everything, the phone number too, is typed by tapping the keys of Gboard. Keys are found
   by reading the keyboard, switching language / symbols page / shift as needed; the

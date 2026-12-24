@@ -94,6 +94,7 @@ class WhatsAppDriver:
         self.last_xml = None
         self.no_results_retried = False
         self.gboard_off = False         # it failed once: use the other methods
+        self.last_wake = None
         self.last_action = None         # when the last UI interaction ended
 
     # ---------- low-level helpers ----------
@@ -162,6 +163,17 @@ class WhatsAppDriver:
                 self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
             type_one(char)
         self._acted()
+
+    def _broadcast_char(self, char):
+        """Typing through ADBKeyboard does not count as using the phone: the screen would go
+        off during a long message and characters get lost. Pressing Shift now and then does
+        count and types nothing (KEYCODE_WAKEUP does not restart the screen timeout)."""
+        now = self.monotonic()
+        if self.last_wake is None or now - self.last_wake >= self.cfg["typing_wake_interval"]:
+            self.last_wake = now
+            self.adb.keyevent("KEYCODE_SHIFT_LEFT")
+        self.adb.shell("am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg",
+                       base64.b64encode(char.encode("utf-8")).decode("ascii"))
 
     def type_text(self, text):
         mode = self.cfg["text_input"]
@@ -240,9 +252,7 @@ class WhatsAppDriver:
         try:
             self.sleep(self.cfg["keyboard_switch_settle"])      # until then characters get lost
             self.log.info("type %d characters (ADBKeyboard)", len(text))
-            self._type_each(text, lambda c: self.adb.shell(
-                "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg",
-                base64.b64encode(c.encode("utf-8")).decode("ascii")))
+            self._type_each(text, self._broadcast_char)
         finally:
             if previous and previous != "null" and previous != ime:
                 self.adb.shell("ime", "set", previous)

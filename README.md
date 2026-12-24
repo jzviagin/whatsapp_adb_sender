@@ -63,8 +63,9 @@ It remembers the phone and port you used last.
 python3 -m wa_sender gui
 ```
 
-Tick **Type by tapping the phone's Gboard keyboard** there (or start with `--gboard`) to type
-by tapping real keys, emoji included. It is slower; see REQUIREMENTS.md §10.
+The window types by tapping the phone's Gboard keys, emoji included, unless you untick
+**Type by tapping the phone's Gboard keyboard** (faster without). On the command line it is
+off unless you add `--gboard`. See REQUIREMENTS.md §10.
 
 To get a real Mac app (Finder, Launchpad, Spotlight, Dock), build it once:
 

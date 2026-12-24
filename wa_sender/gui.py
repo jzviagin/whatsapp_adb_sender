@@ -91,7 +91,7 @@ class App:
                                    state="disabled")
         self.open_btn.pack(side="left", padx=(6, 0))
 
-        self.gboard_var = tk.BooleanVar(value=self.state.get("gboard", config["text_input"] == "gboard"))
+        self.gboard_var = tk.BooleanVar(value=self.state.get("gboard", True))
         self.gboard_check = ttk.Checkbutton(
             frame, variable=self.gboard_var,
             text="Type by tapping the phone's Gboard keyboard, emoji too (slower)")
