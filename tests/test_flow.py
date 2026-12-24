@@ -195,10 +195,81 @@ class SendFlowTests(unittest.TestCase):
         # number and message are typed one character at a time
         typed = [e[3] for e in phone.log if e[:3] == ("shell", "input", "text")]
         self.assertEqual(typed, list("+972501234567") + list("Hello") + ["%s"] + list("there"))
-        # every interaction was preceded by a random 0.7-1.6s pause, and there is a very
+        # every interaction was preceded by a random 0.3-0.8s pause, and there is a very
         # short one between characters (none before the first of each text)
-        self.assertEqual(set(d.pauses), {(0.7, 1.6), (0.03, 0.15)})
+        self.assertEqual(set(d.pauses), {(0.3, 0.8), (0.03, 0.15), (0.2, 0.6)})
         self.assertEqual(d.pauses.count((0.03, 0.15)), 12 + 10)
+
+    def test_screen_reading_time_counts_towards_the_pause(self):
+        d = make_driver(make_phone(RESULT_ON_WA))
+        slept = []
+        now = {"t": 100.0}
+        d.sleep, d.monotonic = slept.append, lambda: now["t"]
+        d.back()                        # first interaction: the full pause (0.55 here)
+        now["t"] += 0.2
+        d.back()                        # 0.2 s already passed
+        now["t"] += 2.8                 # a screen read
+        d.back()                        # nothing left to wait
+        self.assertEqual([round(x, 2) for x in slept], [0.55, 0.35])
+
+    def test_clear_result_is_tapped_after_one_read(self):
+        def reads_until_chat(field_text):
+            box = node(rid=f"{PKG}:id/search_src_text", text=field_text, bounds=(100, 50, 900, 150))
+            reads = []
+
+            def results(phone):
+                reads.append(1)
+                return [box, RESULT_ON_WA[-1]]
+            phone = make_phone(results)
+            self.assertEqual(make_driver(phone).send("+972501234567", "Hi")[0], 200)
+            return len(reads) - 1       # the fake phone also looks at the screen on the tap
+        clear, unclear = reads_until_chat("+972 50-123-4567"), reads_until_chat("")
+        self.assertEqual(unclear - clear, 1)
+
+    def test_invite_only_result_is_given_time_before_404(self):
+        # WhatsApp lists the number under Invite first, then finds it online
+        clock = {}
+
+        def results(phone):
+            return RESULT_ON_WA if clock["d"].monotonic() - clock["d"].last_action > 3 else RESULT_INVITE
+        phone = make_phone(results)
+        clock["d"] = make_driver(phone)
+        code, body = clock["d"].send("+972501234567", "Hi")
+        self.assertEqual((code, body["contact_name"], body["whatsapp_restarts"]), (200, "Dana", 0))
+
+    def test_messages_that_load_late_still_count_as_a_conversation(self):
+        reads = {"n": 0}
+
+        def chat(phone):
+            reads["n"] += 1
+            late = [divider("Yesterday", 1500), bubble(1600)] if reads["n"] > 1 else []
+            return chat_screen(late)(phone)
+        phone = make_phone(RESULT_ON_WA, screens={"chat": chat})
+        code, _ = make_driver(phone).send("+972501234567", "Hi", 7)
+        self.assertEqual(code, 409)
+        self.assertEqual(phone.sent, [])
+
+    def test_no_results_is_searched_again_by_retyping_the_last_digit(self):
+        no_results = SEARCHING + [node(rid=f"{PKG}:id/contactpicker_row_name", text="No results found for '+97'",
+                                       bounds=(200, 300, 800, 400))]
+        phone = make_phone(lambda p: RESULT_ON_WA if ("key", "KEYCODE_DEL") in p.log else no_results)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["contact_name"], body["whatsapp_restarts"]), (200, "Dana", 0))
+        self.assertEqual(phone.sent, ["Hi"])
+
+    def test_hebrew_message_missing_a_letter_is_never_sent(self):
+        phone = make_phone(RESULT_ON_WA, installed={"com.android.adbkeyboard"})
+        orig, lost = phone.shell, []
+
+        def shell(*args):
+            if args[:2] == ("am", "broadcast") and not phone.entry_text and not lost:
+                lost.append(args)       # the first letter gets lost, the first time
+                return ""
+            return orig(*args)
+        phone.shell = shell
+        code, body = make_driver(phone).send("+972501234567", "שלום 👋\nמה נשמע")
+        self.assertEqual((code, body["whatsapp_restarts"]), (200, 1))
+        self.assertEqual(phone.sent, ["שלום 👋\nמה נשמע"])
 
     def test_mistyped_number_is_never_used(self):
         # the box lost the last digit: the listed contact may be someone else
@@ -530,7 +601,7 @@ class SearchResultTests(unittest.TestCase):
         phone = make_phone(RESULT_ON_WA, screens={"home": [node(text="Chats", bounds=(0, 2300, 270, 2400))]},
                            on_tap={("home", "Chats"): "home"})
         d = make_driver(phone, whatsapp_restarts=0)
-        d.go_home = lambda: phone.dump_ui()
+        d.go_home = d.screen
         with self.assertRaises(SendError) as ctx:
             d.send("+972501234567", "Hi")
         self.assertEqual(ctx.exception.extra["reason"], "element_missing")
@@ -655,6 +726,9 @@ class RestartTests(unittest.TestCase):
         phone.entry_text = "half typed from last time"
         code, _ = make_driver(phone).send("+972501234567", "Hi")
         self.assertEqual(code, 200)
+        keys = [k for e in phone.log if e[0] == "key" for k in e[1:]]
+        # both ways: where the cursor is depends on the text's direction
+        self.assertGreaterEqual(min(keys.count("KEYCODE_DEL"), keys.count("KEYCODE_FORWARD_DEL")), 25)
         self.assertEqual(phone.sent, ["Hi"])
 
     def test_placeholder_is_not_a_draft(self):

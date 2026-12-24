@@ -19,6 +19,8 @@ def main(argv=None):
     p.add_argument("--log-file", help="log file (default logs/wa_sender.log, rotated)")
     p.add_argument("--debug-dir", help="on failure, save the screen layout and a screenshot here")
     p.add_argument("--adb", dest="adb_path", help="path to the adb executable (default: adb on PATH)")
+    p.add_argument("--gboard", action="store_true",
+                   help="type by tapping the phone's Gboard keyboard, emoji too (slower)")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     s = sub.add_parser("serve", help="run the HTTP API")
@@ -55,6 +57,8 @@ def main(argv=None):
         cfg["debug_dir"] = args.debug_dir
     if args.adb_path:
         cfg["adb_path"] = args.adb_path
+    if args.gboard:
+        cfg["text_input"] = "gboard"
     setup_logging(cfg)
 
     if args.cmd == "gui":

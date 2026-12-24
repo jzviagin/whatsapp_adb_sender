@@ -63,6 +63,9 @@ It remembers the phone and port you used last.
 python3 -m wa_sender gui
 ```
 
+Tick **Type by tapping the phone's Gboard keyboard** there (or start with `--gboard`) to type
+by tapping real keys, emoji included. It is slower; see REQUIREMENTS.md §10.
+
 To get a real Mac app (Finder, Launchpad, Spotlight, Dock), build it once:
 
 ```bash
@@ -115,8 +118,8 @@ Pass `--config config.json` (before the subcommand) to override any default from
 {
   "port": 9000,
   "token": "change-me",
-  "delay_min": 0.7,
-  "delay_max": 1.6,
+  "delay_min": 0.3,
+  "delay_max": 0.8,
   "date_order": "DMY",
   "selectors": {
     "new_chat": [{"desc": "^new chat$"}]

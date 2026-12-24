@@ -10,6 +10,7 @@ import time
 import unicodedata
 
 from .dates import parse_divider
+from .gboard import CannotType, GboardError, GboardTyper
 from .ui import Screen
 
 logger = logging.getLogger("wa_sender")
@@ -51,6 +52,12 @@ def normalize_number(number):
     return cleaned
 
 
+def same_text(a, b):
+    """Equal apart from white space (a screen read can show a newline as a space) and the
+    invisible "show as emoji" mark, which keyboards add by themselves."""
+    return " ".join(a.replace("\ufe0f", "").split()) == " ".join(b.replace("\ufe0f", "").split())
+
+
 def split_characters(text):
     """Split into what a person sees as single characters: accents, Hebrew vowel points and
     the parts of multi-part emoji (skin tones, families, flags) stay with their base."""
@@ -86,14 +93,27 @@ class WhatsAppDriver:
         self.log = logging.LoggerAdapter(logger, {"device": serial or "-"})
         self.last_xml = None
         self.no_results_retried = False
+        self.gboard_off = False         # it failed once: use the other methods
+        self.last_action = None         # when the last UI interaction ended
 
     # ---------- low-level helpers ----------
 
     def pause(self):
-        """Random human-like wait before every UI interaction."""
+        """Random human-like wait between UI interactions. Time already spent since the last
+        one (reading the screen takes seconds) counts, so usually little or nothing is added."""
         seconds = self.uniform(self.cfg["delay_min"], self.cfg["delay_max"])
-        self.log.debug("pause %.2fs", seconds)
-        self.sleep(seconds)
+        elapsed = 0 if self.last_action is None else self.monotonic() - self.last_action
+        left = max(0, seconds - elapsed)
+        self.log.debug("pause %.2fs (%.2fs of %.2fs already passed)", left, min(elapsed, seconds), seconds)
+        if left:
+            self.sleep(left)
+
+    def _result_pause(self):
+        """Slight wait after the search result appeared, before tapping it."""
+        self.sleep(self.uniform(self.cfg["result_delay_min"], self.cfg["result_delay_max"]))
+
+    def _acted(self):
+        self.last_action = self.monotonic()
 
     def screen(self):
         self.last_xml = self.adb.dump_ui()
@@ -117,18 +137,20 @@ class WhatsAppDriver:
                 raise timeout_error(f"timed out waiting for {what}")
             self.sleep(self.cfg["poll_interval"])
 
-    def tap(self, node, label=""):
+    def tap(self, node, label="", pause=None):
         if node is None:
             raise ui_error(f"{label or 'element'} not found on the screen", reason="element_missing")
-        self.pause()
+        (pause or self.pause)()
         x, y = node.center
         self.log.info("tap %s at (%d, %d)", label or repr(node.text or node.desc or node.rid), x, y)
         self.adb.tap(x, y)
+        self._acted()
 
     def key(self, *keys):
         self.pause()
         self.log.info("key %s", " ".join(keys) if len(keys) < 4 else f"{keys[0]} +{len(keys) - 1} more")
         self.adb.keyevent(*keys)
+        self._acted()
 
     def back(self):
         self.key("KEYCODE_BACK")
@@ -139,9 +161,14 @@ class WhatsAppDriver:
             if i:
                 self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
             type_one(char)
+        self._acted()
 
     def type_text(self, text):
         mode = self.cfg["text_input"]
+        if mode == "gboard":
+            if self._type_with_gboard(text):
+                return
+            mode = "auto"
         plain = text.isascii() and "\n" not in text and "%s" not in text
         if mode == "input" or (mode == "auto" and plain):
             if not plain:
@@ -152,13 +179,66 @@ class WhatsAppDriver:
         else:
             self._type_with_adbkeyboard(text)
 
+    def _type_with_gboard(self, text):
+        """Tap the text on Gboard; characters it doesn't have go through ADBKeyboard.
+        False if Gboard can't be used: nothing is left typed then."""
+        if self.gboard_off:
+            return False
+        if not GboardTyper.available(self.adb):
+            self.log.warning("Gboard is not the phone's keyboard or cannot be read; typing without it")
+            self.gboard_off = True
+            return False
+        self.pause()
+        self.log.info("type %d characters (Gboard)", len(text))
+        typer = GboardTyper(self)
+        chars = split_characters(text)
+        missing = ""
+        try:
+            for i, char in enumerate(chars):
+                if i:
+                    self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
+                try:
+                    # a new line is never tapped: that key can be set to send the message
+                    if char in ("\n", "\r\n", "\r"):
+                        raise CannotType("new line")
+                    if missing and char != " ":
+                        self._type_missing(missing, typer)
+                        missing = ""
+                    if missing:
+                        missing += char
+                    else:
+                        typer.type_char(char)
+                except CannotType as e:
+                    self.log.info("not on Gboard (%s); using ADBKeyboard for it", e)
+                    missing += char
+            if missing:
+                self._type_missing(missing, typer)
+        except (GboardError, LookupError, ValueError, StopIteration) as e:
+            self.log.warning("typing with Gboard failed (%s); typing it all again without it", e)
+            self.gboard_off = True
+            self._clear_entry(len(text))
+            self.sleep(self.cfg["poll_interval"])
+            return False
+        self._acted()
+        return True
+
+    def _type_missing(self, text, typer):
+        package = self.cfg["adbkeyboard_ime"].split("/")[0]
+        if not self.adb.is_package_installed(package):
+            self._clear_entry(1000)
+            raise bad_input(f"Gboard cannot type {text!r}; install ADBKeyboard ({package}) on the "
+                            "phone to send it")
+        self._type_with_adbkeyboard(text)
+        self.sleep(self.cfg["keyboard_switch_settle"])      # Gboard is coming back
+        typer.kb = None
+
     def _type_with_adbkeyboard(self, text):
         ime = self.cfg["adbkeyboard_ime"]
         previous = self.adb.shell("settings", "get", "secure", "default_input_method").strip()
         self.adb.shell("ime", "enable", ime)
         self.adb.shell("ime", "set", ime)
         try:
-            self.pause()
+            self.sleep(self.cfg["keyboard_switch_settle"])      # until then characters get lost
             self.log.info("type %d characters (ADBKeyboard)", len(text))
             self._type_each(text, lambda c: self.adb.shell(
                 "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg",
@@ -170,7 +250,8 @@ class WhatsAppDriver:
     def check_text_input_possible(self, text):
         mode = self.cfg["text_input"]
         plain = text.isascii() and "\n" not in text and "%s" not in text
-        needs_keyboard = mode == "adbkeyboard" or (mode == "auto" and not plain)
+        needs_keyboard = mode == "adbkeyboard" or (mode == "auto" and not plain) \
+            or (mode == "gboard" and "\n" in text)
         if mode == "input" and not plain:
             raise bad_input("text_input=input supports only single-line ASCII text")
         if needs_keyboard:
@@ -184,12 +265,29 @@ class WhatsAppDriver:
     def _is_locked(self, screen):
         return bool(screen.find(self.sel["lock_screen"])) and not screen.has_package(self.pkg)
 
+    def _settled_screen(self):
+        """The screen once two reads agree and it shows something: between two screens
+        WhatsApp is blank for a moment, which must not be answered with another Back."""
+        screen = self.screen()
+        for _ in range(8):
+            before = screen.signature()
+            self.sleep(self.cfg["poll_interval"])
+            screen = self.screen()
+            if screen.signature() == before and any(n.text.strip() or n.desc.strip() for n in screen.nodes):
+                break
+        return screen
+
     def go_home(self):
         """Bring WhatsApp to its Chats screen and return that screen."""
         self.key("KEYCODE_WAKEUP")
         previous = None
         for _ in range(self.cfg["home_attempts"]):
             screen = self.screen()
+            if not screen.first(self.sel["new_chat"]):
+                screen = self._settled_screen()
+            if previous is not None and screen.signature() == previous:
+                self.sleep(1)               # maybe just slow to react
+                screen = self.screen()
             if previous is not None and screen.signature() == previous:
                 # Back changed nothing: a screen we cannot leave this way (popup, notice...).
                 raise ui_error("WhatsApp is stuck on a screen that Back does not close. "
@@ -257,10 +355,10 @@ class WhatsAppDriver:
         else:
             self.log.info("launching WhatsApp (monkey)")
             self.adb.shell("monkey", "-p", self.pkg, "-c", "android.intent.category.LAUNCHER", "1")
+        self._acted()
 
-    def find_contact(self, number):
-        """From the Chats screen, search the number. Returns (row_node, name) or None."""
-        screen = self.screen()
+    def find_contact(self, number, screen):
+        """From the Chats screen (as just read), search the number. Returns (row_node, name) or None."""
         self.tap(screen.first(self.sel["new_chat"]), "New chat")
         screen = self.wait_for(lambda s: s.first(self.sel["search_button"])
                                or s.first(self.sel["search_field"]),
@@ -269,7 +367,10 @@ class WhatsAppDriver:
             self.tap(screen.first(self.sel["search_button"]), "Search")
             screen = self.wait_for(lambda s: s.first(self.sel["search_field"]),
                                    self.cfg["screen_timeout"], "the search box")
+        self.sleep(self.cfg["search_open_settle"])
         self.type_text(number)
+        self.sleep(self.cfg["search_settle"])
+        self._retype_if_no_results(number)
 
         # Results can take a moment (WhatsApp may look the number up online). While it
         # does, it can show "No results found" - that is not an answer yet.
@@ -291,7 +392,8 @@ class WhatsAppDriver:
             self.log.info("no search results")
             return None
         self._check_search_error(screen)
-        screen = self._settled_results(screen)
+        if not self._is_the_result(screen, number):
+            screen = self._settled_results(screen)
         self._check_number_typed(screen, number)
         rows = self._whatsapp_rows(screen)
         all_rows = [n.text for n in screen.find(self.sel["contact_row_name"])]
@@ -303,10 +405,12 @@ class WhatsAppDriver:
 
     def open_chat(self, row, name):
         """Tap the contact and wait for the chat, answering WhatsApp's prompts on the way."""
-        self.tap(row, f"contact {name!r}")
+        self.tap(row, f"contact {name!r}", pause=self._result_pause)
+        answered = None             # the prompt just answered; it may take a moment to close
         for _ in range(4):
-            chat = self.wait_for(lambda s: s.first(self.sel["message_entry"])
-                                 or s.first(self.sel["chat_prompt_buttons"]),
+            chat = self.wait_for(lambda s: s.signature() != answered
+                                 and (s.first(self.sel["message_entry"])
+                                      or s.first(self.sel["chat_prompt_buttons"])),
                                  self.cfg["screen_timeout"], "the chat to open")
             button = chat.first(self.sel["chat_prompt_buttons"])
             if button is None:
@@ -315,6 +419,7 @@ class WhatsAppDriver:
             self.log.info("WhatsApp asks before opening the chat (%s); tapping %r",
                           chat.describe(200), button.text)
             self.tap(button, button.text)
+            answered = chat.signature()
         raise ui_error("the chat did not open: WhatsApp keeps showing prompts", reason="chat_prompts")
 
     def _search_finished(self, screen):
@@ -323,9 +428,33 @@ class WhatsAppDriver:
         return bool(self._whatsapp_rows(screen) or screen.find(self.sel["invite_button"])
                     or screen.find(self.sel["invite_header"]) or screen.first(self.sel["search_error"]))
 
+    def _retype_if_no_results(self, number):
+        """WhatsApp sometimes stays on "No results found" for a number that is on WhatsApp.
+        Deleting and retyping the last digit makes it search again, without a restart."""
+        try:
+            self.wait_for(lambda s: self._search_finished(s) or not s.first(self.sel["no_results"]),
+                          self.cfg["no_results_retype_after"], "results instead of 'No results found'")
+        except SendError:
+            self.log.info("'No results found' stays; retyping the last digit")
+            self.key("KEYCODE_DEL")
+            self.type_text(number[-1])
+            self.sleep(self.cfg["search_settle"])
+
+    def _is_the_result(self, screen, number):
+        """One WhatsApp contact listed while the search box shows the whole number: tap it
+        right away. Anything less clear is read again (_settled_results)."""
+        return len(self._whatsapp_rows(screen)) == 1 and \
+            self._number_shown(screen) == re.sub(r"\D", "", number)
+
+    def _number_shown(self, screen):
+        field = screen.first(self.sel["search_field"])
+        return re.sub(r"\D", "", field.text) if field else ""
+
     def _settled_results(self, screen):
         """Read again until two reads in a row list the same results. The number is typed digit
-        by digit, so the first list may still be for only part of it (other contacts)."""
+        by digit, so the first list may still be for only part of it (other contacts).
+        Without a WhatsApp contact it waits longer: WhatsApp may still be looking online,
+        and "not on WhatsApp" is a final answer."""
         def listed(s):
             return [(n.text, n.bounds) for key in ("contact_row_name", "invite_header", "invite_button")
                     for n in s.find(self.sel[key])]
@@ -335,17 +464,18 @@ class WhatsAppDriver:
             self.sleep(self.cfg["poll_interval"])
             screen = self.screen()
             self._check_search_error(screen)
-            if listed(screen) == previous:
+            if listed(screen) == previous and (
+                    self._whatsapp_rows(screen)
+                    or self.monotonic() - self.last_action >= self.cfg["not_found_settle"]):
                 return screen
             if self.monotonic() >= deadline:
                 raise ui_error("the search results kept changing", reason="search_unstable")
 
     def _check_number_typed(self, screen, number):
         """Never use results for a different number (e.g. a digit got lost while typing)."""
-        field = screen.first(self.sel["search_field"])
-        shown = re.sub(r"\D", "", field.text) if field else ""
+        shown = self._number_shown(screen)
         if shown and shown != re.sub(r"\D", "", number):      # no digits: only a hint is readable
-            raise ui_error(f"the number was not typed correctly (search box shows {field.text!r})",
+            raise ui_error(f"the number was not typed correctly (search box shows {shown})",
                            reason="number_mistyped")
 
     def _check_search_error(self, screen):
@@ -456,6 +586,7 @@ class WhatsAppDriver:
             self.log.info("no date header above the newest message, scrolling up (scroll %d)",
                           attempt + 1)
             self.adb.swipe(w // 2, y1, w // 2, y1 + distance, self.cfg["swipe_duration_ms"])
+            self._acted()
             screen = self.screen()
             if [(n.text, n.desc, n.bounds) for n in screen.nodes] == before:
                 self.log.error("screen did not change after scrolling: reached the top of the "
@@ -502,6 +633,8 @@ class WhatsAppDriver:
                     raise
                 self.log.warning("WhatsApp did not behave as expected; force-stopping and "
                                  "restarting it (restart %d/%d)", attempt + 1, restarts)
+                if e.extra.get("reason") == "number_mistyped":
+                    self.gboard_off = True      # other failures say nothing about the typing
                 self.restart_whatsapp()
             except Exception:
                 self.log.exception("unexpected failure")
@@ -511,6 +644,7 @@ class WhatsAppDriver:
     def restart_whatsapp(self):
         self.pause()
         self.adb.shell("am", "force-stop", self.pkg)
+        self._acted()
         self.log.info("WhatsApp force-stopped; it will be reopened")
 
     def save_debug(self, label):
@@ -533,8 +667,7 @@ class WhatsAppDriver:
 
     def _send(self, number, message, skip_days):
         self.log.info("--- sending to %s (skip if contacted within %d days)", number, skip_days)
-        self.go_home()
-        found = self.find_contact(number)
+        found = self.find_contact(number, self.go_home())
         if not found:
             self.log.info("result: %s is not on WhatsApp", number)
             self.back()
@@ -544,6 +677,10 @@ class WhatsAppDriver:
 
         if skip_days > 0:
             last = self.last_exchange_date(chat)
+            if last is None:
+                # really no conversation, or are the messages still loading?
+                self.sleep(self.cfg["empty_chat_settle"])
+                last = self.last_exchange_date(self.screen())
             if last is not None:
                 days_ago = (self.today() - last).days
                 self.log.info("last message: %s (%d day(s) ago)", last.isoformat(), days_ago)
@@ -564,16 +701,29 @@ class WhatsAppDriver:
             # e.g. left over from an earlier attempt (WhatsApp keeps drafts after a restart)
             self.log.info("message box already contains %d characters; clearing it", len(draft))
             self._clear_entry(len(draft))
-            chat = self.screen()
+            try:
+                chat = self.wait_for(lambda s: (lambda e: e is not None and not self._entry_text(e))(
+                                         s.first(self.sel["message_entry"])), 2, "the message box to clear")
+            except SendError:
+                chat = self.screen()
             entry = chat.first(self.sel["message_entry"])
             if entry is None or self._entry_text(entry):
                 raise ui_error("could not clear the text already in the message box; nothing sent")
         self.type_text(message)
-
-        chat = self.screen()
+        chat = self._wait_typed(message)
+        entry = chat.first(self.sel["message_entry"])
+        if self.cfg["text_input"] == "gboard" and not self.gboard_off and entry \
+                and not same_text(entry.text, message):
+            # e.g. Gboard's autocorrect changed a word
+            self.log.warning("Gboard typed something else (%r); typing it again without it", entry.text)
+            self.gboard_off = True
+            self._clear_entry(len(message) + len(entry.text))
+            self.sleep(self.cfg["poll_interval"])
+            self.type_text(message)
+            chat = self._wait_typed(message)
         entry = chat.first(self.sel["message_entry"])
         typed = entry.text if entry else ""
-        if not typed.strip() or (message.isascii() and typed.strip() != message.strip()):
+        if not same_text(typed, message):
             self._clear_entry(len(message) + len(typed))
             raise ui_error(f"message was not typed correctly (box shows {typed!r}); nothing sent")
 
@@ -596,16 +746,29 @@ class WhatsAppDriver:
         self.leave_chat()
         return 200, {"status": "sent", "contact_name": name}
 
-    def leave_chat(self):
-        """Best effort: press Back until the chat is closed (the first Back may only hide
-        the keyboard). Never turns a finished send into an error."""
+    def _wait_typed(self, message):
+        """The screen once the message box shows the message (the end may take a moment)."""
         try:
-            for _ in range(3):
+            return self.wait_for(lambda s: (lambda e: e is not None and same_text(e.text, message))(
+                                     s.first(self.sel["message_entry"])), 2, "the typed text to show")
+        except SendError:
+            return self.screen()
+
+    def leave_chat(self):
+        """Best effort: press Back until the chat is closed. Twice before looking, as the first
+        Back may only hide the keyboard; if it didn't, the second just leaves the search.
+        Never turns a finished send into an error."""
+        try:
+            for _ in range(2):
                 self.back()
-                if not self.screen().first(self.sel["message_entry"]):
-                    self.log.info("left the chat")
-                    return
-            self.log.warning("still in the chat after pressing Back 3 times")
+                self.back()
+                try:
+                    self.wait_for(lambda s: not s.first(self.sel["message_entry"]), 2, "the chat to close")
+                except SendError:
+                    continue
+                self.log.info("left the chat")
+                return
+            self.log.warning("still in the chat after pressing Back 4 times")
         except Exception as e:
             self.log.warning("could not leave the chat: %s", e)
 
@@ -617,8 +780,13 @@ class WhatsAppDriver:
         return text
 
     def _clear_entry(self, count):
-        """Best effort: delete the draft so nothing is left half-typed."""
+        """Best effort: delete the draft so nothing is left half-typed. Deletes both ways from
+        wherever the cursor is: MOVE_END goes to the wrong side in Hebrew text."""
         try:
-            self.key("KEYCODE_MOVE_END", *(["KEYCODE_DEL"] * (count + 5)))
+            for key in ("KEYCODE_DEL", "KEYCODE_FORWARD_DEL"):
+                left = count + 5
+                while left > 0:
+                    self.key(*[key] * min(left, 200))
+                    left -= 200
         except Exception:
             pass

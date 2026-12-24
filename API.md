@@ -56,7 +56,7 @@ Rules for the caller:
     (encryption / business notice) counts as no conversation.
   - 503 / 504 may be retried later. 400 needs the input fixed. 500 needs a human
     (check GET /logs).
-  - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap), longer for long
+  - A request takes roughly 10-60 s (random 0.3-0.8 s pause between taps), longer for long
     messages (typed one character at a time), up to a
     few minutes when WhatsApp has to be restarted. Use a client timeout of at least 600 s.
   - Each phone sends one message at a time; a request for a busy phone waits up to

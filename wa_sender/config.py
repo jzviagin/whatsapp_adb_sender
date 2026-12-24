@@ -23,11 +23,20 @@ DEFAULT_CONFIG = {
     "device_wait_seconds": 60,     # how long a request waits for a free phone
 
     "package": "com.whatsapp",
-    "delay_min": 0.7,              # random wait before each UI interaction
-    "delay_max": 1.6,
+    "delay_min": 0.3,              # random wait between UI interactions (screen-reading time counts)
+    "delay_max": 0.8,
     "key_delay_min": 0.03,         # random wait between typed characters (each character is
     "key_delay_max": 0.15,         # its own adb command, which adds its own time on top)
-    "poll_interval": 0.5,          # how often the screen is re-read while waiting
+    "result_delay_min": 0.2,       # random wait between the search result appearing and tapping it
+    "result_delay_max": 0.6,
+    "poll_interval": 0.2,          # wait between screen reads
+    "fast_screen_reading": True,   # run a small helper on the phone during a send (~0.1 s per
+                                   # read); false = Android's own `uiautomator dump` (~3 s)
+    "search_open_settle": 1.0,     # after the search box opens, before typing the number
+    "no_results_retype_after": 2,  # "No results found" this long: retype the last digit
+    "search_settle": 1.0,          # after typing the number, before looking at the results
+    "not_found_settle": 5,         # "only Invite results" must still hold this long after typing
+    "empty_chat_settle": 2,        # a chat without messages is looked at again after this
     "screen_timeout": 15,          # max wait for an expected screen
     "search_timeout": 8,           # max wait for search results
     # Scrolling up in a chat to find the newest date header. It keeps scrolling until a
@@ -56,7 +65,9 @@ DEFAULT_CONFIG = {
     "keep_awake_interval": 30,     # seconds between checks / wake-ups
     "keep_awake_state_file": "logs/keep_awake_state.json",   # original settings, for restore
 
-    "text_input": "auto",          # auto | input | adbkeyboard
+    "text_input": "auto",          # auto | input | adbkeyboard | gboard
+                                   # gboard = tap the keys of the on-screen keyboard, emoji too
+    "keyboard_switch_settle": 1.0, # after switching to ADBKeyboard, before typing
     "adbkeyboard_ime": "com.android.adbkeyboard/.AdbIME",
 
     "date_order": "DMY",           # how to read numeric dates like 03/04/2026 (DMY or MDY)
@@ -124,4 +135,6 @@ def load_config(path=None):
         raise ValueError("delay_min must be <= delay_max")
     if not 0 <= cfg["key_delay_min"] <= cfg["key_delay_max"]:
         raise ValueError("key_delay_min must be >= 0 and <= key_delay_max")
+    if not 0 <= cfg["result_delay_min"] <= cfg["result_delay_max"]:
+        raise ValueError("result_delay_min must be >= 0 and <= result_delay_max")
     return cfg

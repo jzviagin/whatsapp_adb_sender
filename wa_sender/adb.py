@@ -1,9 +1,12 @@
 """Thin wrapper around the `adb` command-line tool. Every adb call is logged."""
 
+import contextlib
 import logging
 import shlex
 import subprocess
 import time
+
+from .screen_reader import JAR, PHONE_JAR, ReaderError, ScreenReader, TryAgain
 
 logger = logging.getLogger("wa_sender.adb")
 
@@ -70,6 +73,7 @@ class Adb:
         self.serial = serial
         self.adb_path = adb_path
         self.timeout = timeout
+        self.reader = None
 
     def _cmd(self, args):
         return [self.adb_path] + (["-s", self.serial] if self.serial else []) + list(args)
@@ -85,8 +89,59 @@ class Adb:
         out = self.shell("pm", "list", "packages", package)
         return any(line.strip() == f"package:{package}" for line in out.splitlines())
 
+    @contextlib.contextmanager
+    def fast_screen_reading(self, enabled=True):
+        """While open, dump_ui uses the helper on the phone; without it (or if it fails)
+        the slower built-in `uiautomator dump`."""
+        if enabled:
+            started = time.monotonic()
+            try:
+                self.run("push", JAR, PHONE_JAR)
+                self.reader = ScreenReader(self._cmd(["shell"]))
+                logger.debug("fast screen reader started in %.2fs", time.monotonic() - started,
+                             extra={"device": self.serial or "-"})
+            except (AdbError, ReaderError, OSError) as e:
+                logger.warning("fast screen reader not available, using the slower built-in one: %s",
+                               e, extra={"device": self.serial or "-"})
+        try:
+            yield self
+        finally:
+            self._stop_reader()
+
+    def _stop_reader(self):
+        reader, self.reader = self.reader, None
+        if reader:
+            reader.close()
+
+    def keyboard_ui(self):
+        """XML of the on-screen keyboard's windows (only with the fast screen reader)."""
+        return self._fast_dump("keys", idle_ms=200) if self.reader else None
+
+    def _fast_dump(self, what="dump", idle_ms=None):
+        extra = {"device": self.serial or "-"}
+        for attempt in range(10):
+            started = time.monotonic()
+            try:
+                xml = self.reader.read(what, idle_ms)
+                logger.debug("fast screen read (%s) %.2fs, %d chars", what, time.monotonic() - started,
+                             len(xml), extra=extra)
+                return xml
+            except ReaderError as e:
+                if isinstance(e, TryAgain) and attempt < 9:
+                    logger.debug("screen changed while reading it, reading again (%s)", e, extra=extra)
+                    time.sleep(0.2)
+                    continue
+                logger.warning("fast screen reader failed (%s); using the slower built-in one", e,
+                               extra=extra)
+                self._stop_reader()
+                return None
+
     def dump_ui(self):
         """Return the XML of the elements currently on screen."""
+        if self.reader:
+            xml = self._fast_dump()
+            if xml:
+                return xml
         path = "/sdcard/wa_sender_dump.xml"
         self.shell("uiautomator", "dump", path)
         xml = self.run("exec-out", "cat", path)

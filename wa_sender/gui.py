@@ -91,6 +91,12 @@ class App:
                                    state="disabled")
         self.open_btn.pack(side="left", padx=(6, 0))
 
+        self.gboard_var = tk.BooleanVar(value=self.state.get("gboard", config["text_input"] == "gboard"))
+        self.gboard_check = ttk.Checkbutton(
+            frame, variable=self.gboard_var,
+            text="Type by tapping the phone's Gboard keyboard, emoji too (slower)")
+        self.gboard_check.pack(anchor="w", pady=(6, 0))
+
         self.status_var = tk.StringVar(value="Stopped")
         ttk.Label(frame, textvariable=self.status_var, font=("TkDefaultFont", 12, "bold")
                   ).pack(anchor="w", pady=(8, 4))
@@ -200,6 +206,11 @@ class App:
         cfg = copy.deepcopy(self.base_cfg)
         cfg["devices"] = selected
         cfg["port"] = port
+        gboard = bool(self.gboard_var.get())
+        if gboard:
+            cfg["text_input"] = "gboard"
+        elif cfg["text_input"] == "gboard":
+            cfg["text_input"] = "auto"
         try:
             server = ApiServer(cfg)
         except OSError as e:
@@ -208,11 +219,12 @@ class App:
             return
         server.start()
         self.server = server
-        self.state.update(devices=selected, port=port)
+        self.state.update(devices=selected, port=port, gboard=gboard)
         _save_state(self.state)
         self.start_btn.configure(text="Stop server")
         self.open_btn.configure(state="normal")
         self.port_entry.configure(state="disabled")
+        self.gboard_check.configure(state="disabled")
         self.status_var.set(self._running_text())
 
     def _running_text(self):
@@ -229,6 +241,7 @@ class App:
             self.start_btn.configure(text="Start server", state="normal")
             self.open_btn.configure(state="disabled")
             self.port_entry.configure(state="normal")
+            self.gboard_check.configure(state="normal")
             self.status_var.set(f"Stopped{' (error: %s)' % error if error else ''}")
             if then:
                 then()

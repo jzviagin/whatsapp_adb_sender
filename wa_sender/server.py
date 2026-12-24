@@ -233,9 +233,11 @@ def handle_send(config, pool, body):
             raise SendError(400, "error", "'number' and 'message' are required")
         serial, lock = pool.acquire(body.get("device"))
         base["device"] = serial
-        driver = WhatsAppDriver(Adb(serial, config["adb_path"]), config, serial=serial)
-        code, result = driver.send(number, body["message"],
-                                   body.get("skip_if_contacted_within_days", 0))
+        adb = Adb(serial, config["adb_path"])
+        with adb.fast_screen_reading(config["fast_screen_reading"]):
+            driver = WhatsAppDriver(adb, config, serial=serial)
+            code, result = driver.send(number, body["message"],
+                                       body.get("skip_if_contacted_within_days", 0))
         return code, {**result, **base}
     except SendError as e:
         return e.http_status, {"status": e.status, **e.extra, "detail": e.detail, **base}

@@ -67,6 +67,12 @@ All decisions are made by **reading the screen** (`uiautomator dump` → XML of 
 on-screen elements). Taps use the coordinates of the element found on screen, so
 the flow works on any screen size/resolution without hard-coded positions.
 
+During a send the screen is read by a small helper on the phone (`phone_helper/`, built
+into `wa_sender/screen_reader.jar`), which runs the same Android code but stays running:
+about 0.1 s per read instead of about 3 s. It is copied to `/data/local/tmp`, needs no
+installation, opens no network port and ends with the send. If it cannot run, the
+program falls back to `uiautomator dump`. `"fast_screen_reading": false` turns it off.
+
 1. Wake the screen. If the lock screen is showing → `device_unavailable` (adb cannot unlock).
 2. Bring WhatsApp to its home screen (Chats tab). Press Back / relaunch if it is
    on another screen. If another app is in front: on the recent-apps screen press
@@ -103,7 +109,9 @@ the flow works on any screen size/resolution without hard-coded positions.
      an endless loop;
    - an unreadable date header → error (never guess).
    If the last exchange is too recent → `skipped` (nothing typed, no draft left).
-7. Tap the message box, type the message, verify it was typed, tap **Send**.
+7. Tap the message box, type the message, verify that the box shows exactly the message
+   (any language; only white space may differ), tap **Send**. Otherwise clear the box and
+   treat it as a WhatsApp failure (§4a); nothing is sent.
 8. Confirm the message box was cleared → `sent`.
 9. Leave the chat (Back) right after sending, and also after a skip. Best effort:
    failing to leave does not change the result.
@@ -125,15 +133,25 @@ the flow works on any screen size/resolution without hard-coded positions.
 ## 5. Human-like pacing
 
 - Before **every UI interaction** (tap, typing, key press, swipe, app launch)
-  wait a random time uniformly distributed between **0.7 and 1.6 seconds**
-  (configurable `delay_min` / `delay_max`).
+  wait a random time uniformly distributed between **0.3 and 0.8 seconds**
+  (configurable `delay_min` / `delay_max`), measured from the end of the previous
+  interaction: time spent reading the screen in between counts towards it.
 - All text (phone number and message) is typed **one character at a time**, with a very
   short random wait between characters: **0.03–0.15 seconds** (configurable
   `key_delay_min` / `key_delay_max`). Each character is its own adb command, which adds
-  its own time on top. The 0.7–1.6 s wait applies once, before the first character.
-- Since WhatsApp searches while the number is being typed, results are used only once two
-  reads in a row list the same ones, and only if the search box shows the full number;
-  otherwise it is a WhatsApp failure (§4a).
+  its own time on top. The 0.3–0.8 s wait applies once, before the first character.
+- The search result is tapped as soon as it is seen, after a slight random wait of
+  **0.2–0.6 seconds** (configurable `result_delay_min` / `result_delay_max`), if it is the
+  only WhatsApp contact listed and the search box shows the full number. Otherwise, since
+  WhatsApp searches while the number is being typed, results are used only once two reads
+  in a row list the same ones. A search box showing a different number is a WhatsApp
+  failure (§4a).
+- The number search is given time: typing starts 1 s after the search box opens
+  (`search_open_settle`) and results are looked at 1 s after typing (`search_settle`). If
+  "No results found" stays for 2 s (`no_results_retype_after`), the last digit is deleted
+  and retyped, which makes WhatsApp search again without a restart. Further, "only Invite results" must still hold 5 s after typing
+  (`not_found_settle`) before answering `not_on_whatsapp`. A chat that shows no messages
+  is looked at again after 2 s (`empty_chat_settle`) before it counts as no conversation.
 - Reading the screen is not an interaction and polls at a fixed interval.
 
 ## 6. Logging and debugging
@@ -208,6 +226,19 @@ the flow works on any screen size/resolution without hard-coded positions.
   once for the whole text and restores the previous keyboard afterwards. Accented letters
   and multi-part emoji are typed as one character. If it is missing the
   request fails with a clear error before anything is typed.
+
+### Gboard mode (`"text_input": "gboard"`, `--gboard`, or the checkbox in the window)
+
+- Everything, the phone number too, is typed by tapping the keys of Gboard. Keys are found
+  by reading the keyboard, switching language / symbols page / shift as needed; the
+  languages used must be added in Gboard.
+- Emoji are picked in Gboard's emoji panel: recent ones, else by category and scrolling down
+  (`wa_sender/gboard_emoji.json` holds the panel's order); skin tones by long press. Only a
+  cell whose label is exactly that emoji is tapped, never the stickers.
+- What Gboard cannot type goes through ADBKeyboard: emoji not in the panel, and new lines
+  (that key may be set to send the message).
+- If Gboard fails, or the box does not show exactly the message (e.g. autocorrect), the box
+  is cleared and the whole text typed with the methods above. Needs the fast screen reader.
 
 ## 11. Phone prerequisites
 
