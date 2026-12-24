@@ -25,6 +25,8 @@ DEFAULT_CONFIG = {
     "package": "com.whatsapp",
     "delay_min": 0.7,              # random wait before each UI interaction
     "delay_max": 1.6,
+    "key_delay_min": 0.03,         # random wait between typed characters (each character is
+    "key_delay_max": 0.15,         # its own adb command, which adds its own time on top)
     "poll_interval": 0.5,          # how often the screen is re-read while waiting
     "screen_timeout": 15,          # max wait for an expected screen
     "search_timeout": 8,           # max wait for search results
@@ -83,6 +85,10 @@ DEFAULT_CONFIG = {
                         {"text": "^invite (friends|to whatsapp)"}, {"text": "^new (group|contact|community)$"},
                         {"text": "^message yourself"}],
         "no_results": [{"text": "^no results"}],
+        # WhatsApp couldn't run the search ("No internet connection" / "Something went wrong",
+        # with a Try Again button): says nothing about the number
+        "search_error": [{"id_re": r":id/error_contact_search_line1$"}, {"id_re": r":id/retry_button$"}],
+        "search_error_text": [{"id_re": r":id/error_contact_search_line[12]$"}],
         "message_entry": [{"id": "{pkg}:id/entry"}],
         "send_button": [{"id": "{pkg}:id/send"}, {"desc": "^send$"}],
         "date_divider": [{"id": "{pkg}:id/conversation_row_date_divider"}],
@@ -116,4 +122,6 @@ def load_config(path=None):
             _merge(cfg, json.load(f))
     if cfg["delay_min"] > cfg["delay_max"]:
         raise ValueError("delay_min must be <= delay_max")
+    if not 0 <= cfg["key_delay_min"] <= cfg["key_delay_max"]:
+        raise ValueError("key_delay_min must be >= 0 and <= key_delay_max")
     return cfg

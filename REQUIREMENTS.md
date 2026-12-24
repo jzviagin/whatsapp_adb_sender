@@ -127,6 +127,13 @@ the flow works on any screen size/resolution without hard-coded positions.
 - Before **every UI interaction** (tap, typing, key press, swipe, app launch)
   wait a random time uniformly distributed between **0.7 and 1.6 seconds**
   (configurable `delay_min` / `delay_max`).
+- All text (phone number and message) is typed **one character at a time**, with a very
+  short random wait between characters: **0.03–0.15 seconds** (configurable
+  `key_delay_min` / `key_delay_max`). Each character is its own adb command, which adds
+  its own time on top. The 0.7–1.6 s wait applies once, before the first character.
+- Since WhatsApp searches while the number is being typed, results are used only once two
+  reads in a row list the same ones, and only if the search box shows the full number;
+  otherwise it is a WhatsApp failure (§4a).
 - Reading the screen is not an interaction and polls at a fixed interval.
 
 ## 6. Logging and debugging
@@ -198,7 +205,8 @@ the flow works on any screen size/resolution without hard-coded positions.
 - Plain ASCII without newlines: typed with `adb shell input text`.
 - Anything else (Hebrew, emoji, newlines…): requires the **ADBKeyboard** app
   (`com.android.adbkeyboard`) installed on the phone; the program switches to it
-  for typing and restores the previous keyboard afterwards. If it is missing the
+  once for the whole text and restores the previous keyboard afterwards. Accented letters
+  and multi-part emoji are typed as one character. If it is missing the
   request fails with a clear error before anything is typed.
 
 ## 11. Phone prerequisites

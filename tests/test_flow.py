@@ -4,7 +4,7 @@ from xml.sax.saxutils import quoteattr
 
 from wa_sender.config import load_config
 from wa_sender.dates import parse_divider
-from wa_sender.whatsapp import SendError, WhatsAppDriver, normalize_number
+from wa_sender.whatsapp import SendError, WhatsAppDriver, normalize_number, split_characters
 
 PKG = "com.whatsapp"
 TODAY = dt.date(2026, 12, 1)   # a Tuesday
@@ -192,10 +192,43 @@ class SendFlowTests(unittest.TestCase):
         code, body = d.send("+972 50-123-4567", "Hello there")
         self.assertEqual((code, body["status"], body["contact_name"]), (200, "sent", "Dana"))
         self.assertEqual(phone.sent, ["Hello there"])
-        self.assertIn(("shell", "input", "text", "+972501234567"), phone.log)
-        # every interaction was preceded by a random 0.7-1.6s pause
-        self.assertTrue(d.pauses)
-        self.assertTrue(all(p == (0.7, 1.6) for p in d.pauses))
+        # number and message are typed one character at a time
+        typed = [e[3] for e in phone.log if e[:3] == ("shell", "input", "text")]
+        self.assertEqual(typed, list("+972501234567") + list("Hello") + ["%s"] + list("there"))
+        # every interaction was preceded by a random 0.7-1.6s pause, and there is a very
+        # short one between characters (none before the first of each text)
+        self.assertEqual(set(d.pauses), {(0.7, 1.6), (0.03, 0.15)})
+        self.assertEqual(d.pauses.count((0.03, 0.15)), 12 + 10)
+
+    def test_mistyped_number_is_never_used(self):
+        # the box lost the last digit: the listed contact may be someone else
+        screen = [node(rid=f"{PKG}:id/search_src_text", text="+97250123456", bounds=(100, 50, 900, 150)),
+                  RESULT_ON_WA[-1]]
+        phone = make_phone(screen)
+        with self.assertRaises(SendError) as cm:
+            make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual(cm.exception.extra["reason"], "number_mistyped")
+        self.assertEqual(phone.sent, [])
+        self.assertEqual(phone.entry_text, "")
+
+    def test_results_of_a_partly_typed_number_are_not_used(self):
+        # the first read still lists a contact matching only the first digits
+        reads = {"n": 0}
+
+        def results(phone):
+            reads["n"] += 1
+            if reads["n"] == 1:
+                return SEARCHING + [node(rid=f"{PKG}:id/contactpicker_row_name", text="Avi",
+                                         bounds=(200, 300, 800, 400))]
+            return RESULT_ON_WA
+        phone = make_phone(results)
+        code, body = make_driver(phone).send("+972501234567", "Hi")
+        self.assertEqual((code, body["contact_name"], body["whatsapp_restarts"]), (200, "Dana", 0))
+
+    def test_split_characters_keeps_emoji_and_accents_whole(self):
+        parts = ["a", "ש\u05c1", "👋🏽", "👨\u200d👩\u200d👧", "🇮🇱", "🇫🇷", "❤\ufe0f", "1\ufe0f\u20e3", "\n", "b"]
+        self.assertEqual(split_characters("".join(parts)), parts)
+        self.assertEqual(split_characters(""), [])
 
     def test_leaves_chat_after_sending(self):
         phone = make_phone(RESULT_ON_WA)
@@ -219,6 +252,34 @@ class SendFlowTests(unittest.TestCase):
         phone = make_phone(RESULT_NONE)
         code, body = make_driver(phone).send("+972501234567", "Hi")
         self.assertEqual((code, body["status"]), (404, "not_on_whatsapp"))
+
+    def test_no_internet_during_search_is_503_not_404(self):
+        # 2026-12-10: WhatsApp showed "No internet connection ... Try Again" instead of results,
+        # and that was reported as not on WhatsApp
+        screen = SEARCHING + [
+            node(rid=f"{PKG}:id/error_contact_search_line1", text="No internet connection", bounds=(0, 300, 1080, 360)),
+            node(rid=f"{PKG}:id/error_contact_search_line2", text="Make sure your phone is connected to the internet.",
+                 bounds=(0, 370, 1080, 430)),
+            node(rid=f"{PKG}:id/retry_button", text="Try Again", bounds=(400, 450, 680, 520))]
+        phone = make_phone(screen)
+        d = make_driver(phone)
+        with self.assertRaises(SendError) as cm:
+            d.send("+972501234567", "Hi")
+        e = cm.exception
+        self.assertEqual((e.http_status, e.status, e.extra.get("reason")), (503, "device_unavailable", "search_failed"))
+        self.assertIn("No internet connection", e.detail)
+        self.assertEqual(phone.sent, [])
+        self.assertNotIn(("tap", 540, 485), phone.log)     # Try Again isn't tapped
+        self.assertEqual(e.extra["whatsapp_restarts"], 0)  # not retried: it would fail the same way
+
+    def test_something_went_wrong_during_search_is_503(self):
+        screen = SEARCHING + [
+            node(rid=f"{PKG}:id/error_contact_search_line1", text="Something went wrong", bounds=(0, 300, 1080, 360)),
+            node(rid=f"{PKG}:id/retry_button", text="Try Again", bounds=(400, 450, 680, 520))]
+        with self.assertRaises(SendError) as cm:
+            make_driver(make_phone(screen)).send("+972501234567", "Hi")
+        self.assertEqual(cm.exception.http_status, 503)
+        self.assertIn("Something went wrong", cm.exception.detail)
 
     def test_skip_recent_conversation(self):
         phone = make_phone(RESULT_ON_WA, chat_extra=[divider("Yesterday", 1500), bubble(1600)])
@@ -276,6 +337,9 @@ class SendFlowTests(unittest.TestCase):
         code, _ = make_driver(phone).send("+972501234567", "שלום 👋\nline 2")
         self.assertEqual(code, 200)
         self.assertEqual(phone.sent, ["שלום 👋\nline 2"])
+        self.assertEqual(sum(e[:3] == ("shell", "am", "broadcast") for e in phone.log), 13)
+        # the keyboard is switched once, not per character
+        self.assertEqual(sum(e[:3] == ("shell", "ime", "set") for e in phone.log), 2)
         self.assertIn(("shell", "ime", "set", "com.google.android.inputmethod.latin/.LatinIME"), phone.log)
 
     def test_bad_inputs(self):

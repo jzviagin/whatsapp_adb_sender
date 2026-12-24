@@ -37,7 +37,9 @@ present once the phone was operated):
   404 {"status":"not_on_whatsapp", "number":"...", "device":"..."}
   400 {"status":"error", "detail":"<what is wrong with the input>", "number":"..."}
   503 {"status":"device_unavailable", "detail":"no phone connected | phone X is not connected |
-       all phones are busy | phone is locked ...", "number":"..."}
+       all phones are busy | phone is locked | WhatsApp on the phone couldn't search for the number
+       (No internet connection ...) ...", "number":"..."}
+       optional "reason": "search_failed" (WhatsApp showed its search error with Try Again, e.g. no internet)
   504 {"status":"timeout", "detail":"timed out waiting for <screen>", "number":"...", "device":"..."}
   500 {"status":"error", "detail":"...", "number":"...", "device":"..."}
        optional "reason": "last_message_date_not_found" | "last_message_date_unreadable"
@@ -54,7 +56,8 @@ Rules for the caller:
     (encryption / business notice) counts as no conversation.
   - 503 / 504 may be retried later. 400 needs the input fixed. 500 needs a human
     (check GET /logs).
-  - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap), up to a
+  - A request takes roughly 10-60 s (random 0.7-1.6 s pause before every tap), longer for long
+    messages (typed one character at a time), up to a
     few minutes when WhatsApp has to be restarted. Use a client timeout of at least 600 s.
   - Each phone sends one message at a time; a request for a busy phone waits up to
     60 s for it, then 503.

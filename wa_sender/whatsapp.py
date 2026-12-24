@@ -7,6 +7,7 @@ import os
 import random
 import re
 import time
+import unicodedata
 
 from .dates import parse_divider
 from .ui import Screen
@@ -48,6 +49,27 @@ def normalize_number(number):
     if not re.fullmatch(r"\+?\d{6,15}", cleaned):
         raise bad_input(f"invalid phone number: {number!r}")
     return cleaned
+
+
+def split_characters(text):
+    """Split into what a person sees as single characters: accents, Hebrew vowel points and
+    the parts of multi-part emoji (skin tones, families, flags) stay with their base."""
+    chars = []
+    for c in text:
+        prev = chars[-1] if chars else ""
+        flag_half = "\U0001F1E6" <= c <= "\U0001F1FF"
+        joins = prev and (unicodedata.category(c).startswith("M")        # accents, variation selectors
+                          or c == "\u200d"                               # joins two emoji
+                          or (prev[-1] == "\u200d" and len(prev) > 1)
+                          or "\U0001F3FB" <= c <= "\U0001F3FF"           # skin tones
+                          or "\U000E0020" <= c <= "\U000E007F"           # England/Scotland/Wales flags
+                          or (flag_half and len(prev) == 1 and "\U0001F1E6" <= prev <= "\U0001F1FF")
+                          or (prev == "\r" and c == "\n"))
+        if joins:
+            chars[-1] += c
+        else:
+            chars.append(c)
+    return chars
 
 
 class WhatsAppDriver:
@@ -111,6 +133,13 @@ class WhatsAppDriver:
     def back(self):
         self.key("KEYCODE_BACK")
 
+    def _type_each(self, text, type_one):
+        """Type one character at a time with a very short random wait in between."""
+        for i, char in enumerate(split_characters(text)):
+            if i:
+                self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
+            type_one(char)
+
     def type_text(self, text):
         mode = self.cfg["text_input"]
         plain = text.isascii() and "\n" not in text and "%s" not in text
@@ -119,7 +148,7 @@ class WhatsAppDriver:
                 raise bad_input("text_input=input supports only single-line ASCII text")
             self.pause()
             self.log.info("type %d characters (adb input)", len(text))
-            self.adb.shell("input", "text", text.replace(" ", "%s"))
+            self._type_each(text, lambda c: self.adb.shell("input", "text", "%s" if c == " " else c))
         else:
             self._type_with_adbkeyboard(text)
 
@@ -131,8 +160,9 @@ class WhatsAppDriver:
         try:
             self.pause()
             self.log.info("type %d characters (ADBKeyboard)", len(text))
-            b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
-            self.adb.shell("am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg", b64)
+            self._type_each(text, lambda c: self.adb.shell(
+                "am", "broadcast", "-a", "ADB_INPUT_B64", "--es", "msg",
+                base64.b64encode(c.encode("utf-8")).decode("ascii")))
         finally:
             if previous and previous != "null" and previous != ime:
                 self.adb.shell("ime", "set", previous)
@@ -247,6 +277,7 @@ class WhatsAppDriver:
             screen = self.wait_for(self._search_finished, self.cfg["search_timeout"], "search results")
         except SendError:
             screen = self.screen()
+            self._check_search_error(screen)
             if not (screen.has_package(self.pkg) and screen.first(self.sel["search_field"])):
                 # WhatsApp was closed or replaced mid-search: that says nothing about the number
                 raise ui_error("WhatsApp left the search screen before results appeared "
@@ -259,8 +290,9 @@ class WhatsAppDriver:
                                "again", reason="no_results_retry")
             self.log.info("no search results")
             return None
-        self.sleep(self.cfg["poll_interval"])       # let the list settle, then read again
-        screen = self.screen()
+        self._check_search_error(screen)
+        screen = self._settled_results(screen)
+        self._check_number_typed(screen, number)
         rows = self._whatsapp_rows(screen)
         all_rows = [n.text for n in screen.find(self.sel["contact_row_name"])]
         self.log.info("search results: %s; on WhatsApp: %s",
@@ -286,9 +318,47 @@ class WhatsAppDriver:
         raise ui_error("the chat did not open: WhatsApp keeps showing prompts", reason="chat_prompts")
 
     def _search_finished(self, screen):
-        """A WhatsApp contact, or the number listed with an Invite button / under 'Invite'."""
+        """A WhatsApp contact, the number listed with an Invite button / under 'Invite',
+        or WhatsApp's search error (no point waiting for results then)."""
         return bool(self._whatsapp_rows(screen) or screen.find(self.sel["invite_button"])
-                    or screen.find(self.sel["invite_header"]))
+                    or screen.find(self.sel["invite_header"]) or screen.first(self.sel["search_error"]))
+
+    def _settled_results(self, screen):
+        """Read again until two reads in a row list the same results. The number is typed digit
+        by digit, so the first list may still be for only part of it (other contacts)."""
+        def listed(s):
+            return [(n.text, n.bounds) for key in ("contact_row_name", "invite_header", "invite_button")
+                    for n in s.find(self.sel[key])]
+        deadline = self.monotonic() + self.cfg["search_timeout"]
+        while True:
+            previous = listed(screen)
+            self.sleep(self.cfg["poll_interval"])
+            screen = self.screen()
+            self._check_search_error(screen)
+            if listed(screen) == previous:
+                return screen
+            if self.monotonic() >= deadline:
+                raise ui_error("the search results kept changing", reason="search_unstable")
+
+    def _check_number_typed(self, screen, number):
+        """Never use results for a different number (e.g. a digit got lost while typing)."""
+        field = screen.first(self.sel["search_field"])
+        shown = re.sub(r"\D", "", field.text) if field else ""
+        if shown and shown != re.sub(r"\D", "", number):      # no digits: only a hint is readable
+            raise ui_error(f"the number was not typed correctly (search box shows {field.text!r})",
+                           reason="number_mistyped")
+
+    def _check_search_error(self, screen):
+        """WhatsApp shows "No internet connection" / "Something went wrong" + Try Again instead
+        of results: the search didn't run, so the number must not be reported as not on WhatsApp.
+        503: nothing was sent, try again later (every number would fail the same way now)."""
+        if not screen.first(self.sel["search_error"]):
+            return
+        shown = " - ".join(n.text for n in screen.find(self.sel["search_error_text"]) if n.text) \
+            or screen.describe(200)
+        raise SendError(503, "device_unavailable",
+                        f"WhatsApp on the phone couldn't search for the number ({shown})",
+                        reason="search_failed")
 
     def _whatsapp_rows(self, screen):
         """Contact rows that are WhatsApp users (not in the 'Invite' section)."""
