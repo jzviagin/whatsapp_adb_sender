@@ -64,6 +64,9 @@ class FakePhone:
                         return
         # tap on nothing interesting: no change
 
+    def quick_tap(self, x, y, hold_ms=50):
+        self.tap(x, y)
+
     def swipe(self, *a):
         self.log.append(("swipe",) + a)
         if callable(self.on_tap.get((self.state, "swipe"))):
@@ -197,7 +200,7 @@ class SendFlowTests(unittest.TestCase):
         self.assertEqual(typed, list("+972501234567") + list("Hello") + ["%s"] + list("there"))
         # every interaction was preceded by a random 0.3-0.8s pause, and there is a very
         # short one between characters (none before the first of each text)
-        self.assertEqual(set(d.pauses), {(0.3, 0.8), (0.03, 0.15), (0.2, 0.6)})
+        self.assertEqual(set(d.pauses) - {(0.05, 0.3), (0, 1), (0.2, 0.7)}, {(0.3, 0.8), (0.03, 0.15), (0.2, 0.6)})
         self.assertEqual(d.pauses.count((0.03, 0.15)), 12 + 10)
 
     def test_screen_reading_time_counts_towards_the_pause(self):

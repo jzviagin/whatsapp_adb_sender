@@ -29,7 +29,7 @@ Example:
   {"number": "+972501234567", "message": "Hi!", "skip_if_contacted_within_days": 7, "device": "R58M123ABC"}
 
 Responses (always JSON with "status"; "number" echoed; "device" present once a phone was chosen;
-"whatsapp_restarts" = how many times WhatsApp was force-stopped and the attempt restarted, 0-3,
+"whatsapp_restarts" = how many times WhatsApp was closed and the attempt restarted, 0-3,
 present once the phone was operated):
   200 {"status":"sent", "contact_name":"Dana", "number":"...", "device":"..."}
   409 {"status":"skipped", "reason":"recent_conversation", "contact_name":"Dana",
@@ -50,7 +50,7 @@ present once the phone was operated):
 Rules for the caller:
   - Only 200 means the message was sent. Every other status means nothing was sent,
     except 500 with reason "send_unconfirmed" (may have been sent).
-  - The server already retries internally: if operating WhatsApp fails it force-stops
+  - The server already retries internally: if operating WhatsApp fails it closes
     WhatsApp and starts over, up to 3 times. 500/504 are returned only after that.
   - 409 and 404 are final answers; do not retry. A chat that only holds WhatsApp notices
     (encryption / business notice) counts as no conversation.

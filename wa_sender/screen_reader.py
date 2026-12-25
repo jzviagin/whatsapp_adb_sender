@@ -61,10 +61,16 @@ class ScreenReader:
     def read(self, what="dump", idle_ms=None):
         """XML of the current screen ("dump") or of the on-screen keyboard's windows ("keys",
         one document per window), once it has been still for idle_ms."""
-        request = f"{what} {int(self.idle_ms if idle_ms is None else idle_ms)} {int(self.idle_timeout_ms)}\n"
+        return self._ask(f"{what} {int(self.idle_ms if idle_ms is None else idle_ms)} {int(self.idle_timeout_ms)}")
+
+    def tap(self, x, y, hold_ms):
+        """Touch the screen for hold_ms."""
+        self._ask(f"tap {int(x)} {int(y)} {int(hold_ms)}")
+
+    def _ask(self, request):
         deadline = time.monotonic() + self.read_timeout
         try:
-            self.proc.stdin.write(request.encode())
+            self.proc.stdin.write(f"{request}\n".encode())
         except OSError as e:
             raise ReaderError(f"the helper on the phone ended ({e})")
         line = self._line(deadline)

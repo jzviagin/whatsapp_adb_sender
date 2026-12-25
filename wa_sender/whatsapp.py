@@ -11,6 +11,7 @@ import unicodedata
 
 from .dates import parse_divider
 from .gboard import IME, CannotType, GboardError, GboardTyper
+from .touch import Touch
 from .ui import Screen
 
 logger = logging.getLogger("wa_sender")
@@ -94,6 +95,8 @@ class WhatsAppDriver:
         self.last_xml = None
         self.no_results_retried = False
         self.last_wake = None
+        self.touch_mode = config["text_input"] == "gboard"     # touches instead of key events, am start...
+        self.touch = Touch(self)
         self.last_action = None         # when the last UI interaction ended
 
     # ---------- low-level helpers ----------
@@ -153,14 +156,46 @@ class WhatsAppDriver:
         self._acted()
 
     def back(self):
-        self.key("KEYCODE_BACK")
+        self._navigate("Back", self.touch.back, "KEYCODE_BACK")
+
+    def home(self):
+        self._navigate("Home", self.touch.home, "KEYCODE_HOME")
+
+    def _navigate(self, name, touch, key):
+        if not self.touch_mode:
+            return self.key(key)
+        self.pause()
+        self.log.info("%s (swipe)", name)
+        touch()
+        self._acted()
+
+    def _wake(self):
+        """There is no touch that wakes a phone, so only press the key if the screen is off."""
+        if self.touch_mode and "mWakefulness=Awake" in (self.adb.shell("dumpsys", "power") or ""):
+            return
+        self.key("KEYCODE_WAKEUP")
+
+    def _key_gap(self, previous):
+        """Random wait before the next key: very short, longer after a word or a sentence."""
+        def pick(name):
+            return self.uniform(self.cfg[f"{name}_min"], self.cfg[f"{name}_max"])
+        gap = pick("key_delay")
+        if previous == " ":
+            gap += pick("word_pause")
+            if self.uniform(0, 1) < self.cfg["thinking_pause_chance"]:
+                gap += pick("thinking_pause")
+        elif previous in (".", ",", "!", "?", ":", ";", "\n", "\r\n", "\r"):
+            gap += pick("sentence_pause")
+        return gap
 
     def _type_each(self, text, type_one):
         """Type one character at a time with a very short random wait in between."""
+        previous = None
         for i, char in enumerate(split_characters(text)):
             if i:
-                self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
+                self.sleep(self._key_gap(previous))
             type_one(char)
+            previous = char
         self._acted()
 
     def _broadcast_char(self, char):
@@ -197,24 +232,23 @@ class WhatsAppDriver:
         self.log.info("type %d characters (Gboard)", len(text))
         typer = GboardTyper(self)
         chars = split_characters(text)
-        missing = ""
         try:
             for i, char in enumerate(chars):
                 if i:
-                    self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
+                    started = self.monotonic()
+                    if typer.kb is None:
+                        typer.read()        # during the wait, not on top of it
+                    self.sleep(max(0, self._key_gap(chars[i - 1]) - (self.monotonic() - started)))
                 try:
-                    if missing and char != " ":
-                        self._type_missing(missing, typer)
-                        missing = ""
-                    if missing:
-                        missing += char
-                    else:
+                    try:
+                        typer.type_char(char)
+                    except CannotType as e:
+                        self.log.info("not on Gboard (%s); looking once more", e)
+                        typer.kb = None
                         typer.type_char(char)
                 except CannotType as e:
-                    self.log.info("not on Gboard (%s); using ADBKeyboard for it", e)
-                    missing += char
-            if missing:
-                self._type_missing(missing, typer)
+                    self.log.warning("not on Gboard (%s); last resort: ADBKeyboard for %r", e, char)
+                    self._type_missing(char, typer)
         except (GboardError, LookupError, ValueError, StopIteration) as e:
             self._clear_entry(len(text))
             raise ui_error(f"typing with Gboard failed ({e}); nothing sent")
@@ -268,6 +302,8 @@ class WhatsAppDriver:
         try:
             self.sleep(self.cfg["keyboard_switch_settle"])      # until then characters get lost
             self.log.info("type %d characters (ADBKeyboard)", len(text))
+            if self.touch_mode:
+                self.last_wake = self.monotonic()       # one character needs no Shift
             self._type_each(text, self._broadcast_char)
         finally:
             if previous and previous != "null" and previous != ime:
@@ -304,7 +340,7 @@ class WhatsAppDriver:
 
     def go_home(self):
         """Bring WhatsApp to its Chats screen and return that screen."""
-        self.key("KEYCODE_WAKEUP")
+        self._wake()
         previous = None
         for _ in range(self.cfg["home_attempts"]):
             screen = self.screen()
@@ -347,7 +383,7 @@ class WhatsAppDriver:
         """Something other than WhatsApp is in front: get to the home screen."""
         if screen.find(self.sel["recents"]):
             self.log.info("the recent-apps screen is open; pressing Home")
-            self.key("KEYCODE_HOME")
+            self.home()
         elif self._is_launcher(screen):
             self.log.info("on the home screen")
         else:
@@ -356,7 +392,7 @@ class WhatsAppDriver:
             self.log.info("WhatsApp is not in front (screen shows: %s); closing it",
                           screen.describe(300))
             self.back()
-            self.key("KEYCODE_HOME")
+            self.home()
 
     def _is_launcher(self, screen):
         pattern = self.cfg["launcher_package"]
@@ -365,6 +401,11 @@ class WhatsAppDriver:
 
     def launch_whatsapp(self):
         """Start WhatsApp's main activity (falls back to monkey if it cannot be resolved)."""
+        if self.touch_mode:
+            if not self.touch.open_whatsapp(self.screen()):
+                raise device_unavailable(f"no {self.cfg['whatsapp_label']} icon on the phone's first home "
+                                         "screen page; put it there")
+            return
         self.pause()
         component = None
         try:
@@ -461,7 +502,14 @@ class WhatsAppDriver:
                           self.cfg["no_results_retype_after"], "results instead of 'No results found'")
         except SendError:
             self.log.info("'No results found' stays; retyping the last digit")
-            self.key("KEYCODE_DEL")
+            if self.touch_mode:
+                try:
+                    GboardTyper(self).delete()
+                except GboardError as e:
+                    raise ui_error(f"could not delete the last digit ({e})")
+                self._acted()
+            else:
+                self.key("KEYCODE_DEL")
             self.type_text(number[-1])
             self.sleep(self.cfg["search_settle"])
 
@@ -656,7 +704,7 @@ class WhatsAppDriver:
                     if retryable:
                         self.log.error("giving up after %d WhatsApp restart(s)", attempt)
                     raise
-                self.log.warning("WhatsApp did not behave as expected; force-stopping and "
+                self.log.warning("WhatsApp did not behave as expected; closing and "
                                  "restarting it (restart %d/%d)", attempt + 1, restarts)
                 self.restart_whatsapp()
             except Exception:
@@ -665,6 +713,11 @@ class WhatsAppDriver:
                 raise
 
     def restart_whatsapp(self):
+        if self.touch_mode and self.touch.close_whatsapp():
+            self.log.info("WhatsApp closed; it will be reopened")
+            return
+        if self.touch_mode:
+            self.log.warning("could not swipe WhatsApp away; force-stopping it instead")
         self.pause()
         self.adb.shell("am", "force-stop", self.pkg)
         self._acted()
@@ -718,8 +771,13 @@ class WhatsAppDriver:
         entry = chat.first(self.sel["message_entry"])
         if entry is None:
             raise ui_error("message box not found in the chat")
-        self.tap(entry, "message box")
         draft = self._entry_text(entry)
+        if draft and self.touch_mode:
+            self.pause()
+            self.touch.tap_text_end(entry, draft)
+            self._acted()
+        else:
+            self.tap(entry, "message box")
         if draft:
             # e.g. left over from an earlier attempt (WhatsApp keeps drafts after a restart)
             self.log.info("message box already contains %d characters; clearing it", len(draft))
@@ -795,6 +853,13 @@ class WhatsAppDriver:
     def _clear_entry(self, count):
         """Best effort: delete the draft so nothing is left half-typed. Deletes both ways from
         wherever the cursor is: MOVE_END goes to the wrong side in Hebrew text."""
+        if self.touch_mode:
+            try:
+                if not self.touch.clear_entry():
+                    self.log.warning("could not empty the message box")
+            except Exception as e:
+                self.log.warning("could not empty the message box: %s", e)
+            return
         try:
             for key in ("KEYCODE_DEL", "KEYCODE_FORWARD_DEL"):
                 left = count + 5

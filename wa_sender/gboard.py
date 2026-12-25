@@ -10,6 +10,7 @@ import logging
 import os
 import re
 
+from .screen_reader import ReaderError
 from .ui import Screen
 
 IME = "com.google.android.inputmethod.latin/"
@@ -135,6 +136,7 @@ class GboardTyper:
         self.log = driver.log
 
     def read(self):
+        self.d.sleep(self.d.cfg["keyboard_react"])      # else it is read before it changes
         xml = self.adb.keyboard_ui()
         if not xml:
             raise GboardError("the on-screen keyboard could not be read")
@@ -142,7 +144,11 @@ class GboardTyper:
         return self.kb
 
     def _tap(self, node):
-        self.adb.tap(*node.center)
+        cfg = self.d.cfg
+        try:
+            self.adb.quick_tap(*node.center, 1000 * self.d.uniform(cfg["key_press_min"], cfg["key_press_max"]))
+        except ReaderError as e:
+            raise GboardError(f"tapping a key failed: {e}")
 
     def _hold(self, node):
         x, y = node.center
@@ -252,6 +258,22 @@ class GboardTyper:
             raise GboardError("Gboard's emoji panel did not open")
         return kb
 
+    def delete(self, many=False):
+        """Tap the delete key, or slide left from it, which deletes a few dozen characters."""
+        kb = self.read()
+        if kb.is_emoji_panel:
+            kb = self._leave_panel(kb)
+        node = kb.key("del")
+        if node is None:
+            raise GboardError("Gboard's delete key not found")
+        if many:
+            x, y = node.center
+            self.adb.drag([(x, y), (x - 60, y)] + [(25 + (x - 60 - 25) * f, y) for f in (.8, .6, .4, .2, .01, 0)],
+                          0.25)
+        else:
+            self._tap(node)
+        self.kb = None
+
     def _type_emoji(self, emoji):
         want = plain(emoji)
         base = plain(TONES.sub("", emoji))
@@ -271,7 +293,7 @@ class GboardTyper:
         before = cell.bounds
         choice = [n for n in self.read().emoji().get(want, []) if n.bounds != before]
         if not choice:
-            self.adb.keyevent("KEYCODE_BACK")
+            self.d.touch.back()
             self.kb = None
             raise CannotType(f"Gboard does not offer {emoji}")
         self._tap(choice[-1])

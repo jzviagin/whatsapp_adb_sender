@@ -78,6 +78,7 @@ program falls back to `uiautomator dump`. `"fast_screen_reading": false` turns i
    on another screen. If another app is in front: on the recent-apps screen press
    Home; on the home screen launch WhatsApp directly; otherwise Back + Home first.
    WhatsApp is launched with `am start -n` on its launch activity (monkey as fallback).
+   In Gboard mode all of this is done by touch instead (§10).
 3. Tap **New chat**, tap **Search**, type the number.
 4. Read the search results:
    - a matching contact listed as a WhatsApp contact → on WhatsApp;
@@ -138,8 +139,11 @@ program falls back to `uiautomator dump`. `"fast_screen_reading": false` turns i
   interaction: time spent reading the screen in between counts towards it.
 - All text (phone number and message) is typed **one character at a time**, with a very
   short random wait between characters: **0.03–0.15 seconds** (configurable
-  `key_delay_min` / `key_delay_max`). Each character is its own adb command, which adds
-  its own time on top. The 0.3–0.8 s wait applies once, before the first character.
+  `key_delay_min` / `key_delay_max`), plus 0.05–0.3 s after a space (`word_pause_*`), 0.2–0.7 s
+  after punctuation or a new line (`sentence_pause_*`) and, after 4% of spaces, 0.6–1.3 s
+  (`thinking_pause_*`). Gboard keys are tapped through the phone helper (little extra time) and
+  held 0.03–0.08 s (`key_press_*`); without Gboard mode each character is its own adb command,
+  which adds ~0.15 s. The 0.3–0.8 s wait applies once, before the first character.
 - The search result is tapped as soon as it is seen, after a slight random wait of
   **0.2–0.6 seconds** (configurable `result_delay_min` / `result_delay_max`), if it is the
   only WhatsApp contact listed and the search box shows the full number. Otherwise, since
@@ -240,7 +244,15 @@ types nothing but keeps the screen on, without which characters of a long messag
   cell whose label is exactly that emoji is tapped, never the stickers.
 - New lines: the Enter key, only if it is labelled "Enter" (if WhatsApp is set to "Enter is
   send" it is labelled "Send" and never tapped). Characters such as – and → by long press.
-- What Gboard cannot type goes through ADBKeyboard, e.g. emoji not in the panel.
+- Last resort: a single character Gboard still does not offer on a second look (e.g. 👨‍👩‍👧)
+  goes through ADBKeyboard; the rest of the message does not.
+- Everything else is a simulated touch too (`wa_sender/touch.py`): Back is a swipe from the left
+  edge, Home a swipe up, WhatsApp is opened by tapping its icon on the first home screen page
+  (`whatsapp_label`; missing there → 503) and closed for a restart by swiping it away in the
+  recent apps. Text is deleted with Gboard's delete key (sliding left from it for many characters).
+- Not touches: waking the screen (only if it is off), selecting Gboard, reading the screen,
+  keep-awake settings. `am force-stop` is used only if swiping WhatsApp away failed 3 times.
+  Without swipe navigation on the phone, Back/Home are key events and restarts force-stop.
 - Before typing, the phone is switched to Gboard if another keyboard is selected (a run that
   was cut off can leave ADBKeyboard selected), and the box is tapped again if no keyboard shows.
 - A whole text is never typed another way. If Gboard fails, or the box does not show exactly

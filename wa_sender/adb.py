@@ -115,7 +115,7 @@ class Adb:
 
     def keyboard_ui(self):
         """XML of the on-screen keyboard's windows (only with the fast screen reader)."""
-        return self._fast_dump("keys", idle_ms=200) if self.reader else None
+        return self._fast_dump("keys", idle_ms=50) if self.reader else None
 
     def _fast_dump(self, what="dump", idle_ms=None):
         extra = {"device": self.serial or "-"}
@@ -167,6 +167,22 @@ class Adb:
 
     def swipe(self, x1, y1, x2, y2, duration_ms=400):
         self.shell("input", "swipe", int(x1), int(y1), int(x2), int(y2), int(duration_ms))
+
+    def quick_tap(self, x, y, hold_ms=50):
+        """A tap through the helper that is already running on the phone: `input tap` takes
+        ~0.15 s to start. An error is raised, not retried: the tap may have happened."""
+        if self.reader:
+            self.reader.tap(x, y, hold_ms)
+        else:
+            self.tap(x, y)
+
+    def drag(self, points, hold=0):
+        """Touch the first point, move through the others, stay `hold` seconds, let go."""
+        points = [(int(x), int(y)) for x, y in points]
+        moves = [f"input motionevent MOVE {x} {y}" for x, y in points[1:]]
+        (x, y), (x2, y2) = points[0], points[-1]
+        self.shell("sh", "-c", "; ".join([f"input motionevent DOWN {x} {y}", *moves, f"sleep {hold}",
+                                          f"input motionevent UP {x2} {y2}"]))
 
     def keyevent(self, *keys):
         self.shell("input", "keyevent", *keys)

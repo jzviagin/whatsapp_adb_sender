@@ -65,7 +65,9 @@ python3 -m wa_sender gui
 
 The window types by tapping the phone's Gboard keys, emoji included, unless you untick
 **Type by tapping the phone's Gboard keyboard** (faster without). On the command line it is
-off unless you add `--gboard`. See REQUIREMENTS.md §10.
+off unless you add `--gboard`. In this mode Back, Home, deleting, opening and closing WhatsApp
+are touches too: turn on swipe navigation and keep WhatsApp's icon on the first home screen
+page. See REQUIREMENTS.md §10.
 
 To get a real Mac app (Finder, Launchpad, Spotlight, Dock), build it once:
 

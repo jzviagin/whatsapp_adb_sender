@@ -25,6 +25,17 @@ DEFAULT_CONFIG = {
     "package": "com.whatsapp",
     "delay_min": 0.3,              # random wait between UI interactions (screen-reading time counts)
     "delay_max": 0.8,
+    "key_press_min": 0.03,         # Gboard mode: how long a key is held down
+    "key_press_max": 0.08,
+    "keyboard_react": 0.07,        # Gboard mode: time for the keyboard to change after a key
+    # extra random wait after a space / after punctuation or a new line / now and then after a space
+    "word_pause_min": 0.05,
+    "word_pause_max": 0.3,
+    "sentence_pause_min": 0.2,
+    "sentence_pause_max": 0.7,
+    "thinking_pause_chance": 0.04,
+    "thinking_pause_min": 0.6,
+    "thinking_pause_max": 1.3,
     "key_delay_min": 0.03,         # random wait between typed characters (each character is
     "key_delay_max": 0.15,         # its own adb command, which adds its own time on top)
     "result_delay_min": 0.2,       # random wait between the search result appearing and tapping it
@@ -48,6 +59,8 @@ DEFAULT_CONFIG = {
     "home_attempts": 5,
     # package of the home screen app (regex); there WhatsApp is launched directly
     "launcher_package": "launcher|home",
+    "whatsapp_label": "WhatsApp",  # name under WhatsApp's icon (Gboard mode taps it to open WhatsApp)
+    "max_delete_swipes": 60,       # Gboard mode: swipes on the delete key to empty the message box
     "whatsapp_restarts": 3,        # if operating WhatsApp fails: force-stop it and start over (max times)
     "entry_placeholder": "message|type a message",   # grey text shown in an empty message box
 
@@ -134,8 +147,9 @@ def load_config(path=None):
             _merge(cfg, json.load(f))
     if cfg["delay_min"] > cfg["delay_max"]:
         raise ValueError("delay_min must be <= delay_max")
-    if not 0 <= cfg["key_delay_min"] <= cfg["key_delay_max"]:
-        raise ValueError("key_delay_min must be >= 0 and <= key_delay_max")
+    for name in ("key_delay", "key_press", "word_pause", "sentence_pause", "thinking_pause"):
+        if not 0 <= cfg[f"{name}_min"] <= cfg[f"{name}_max"]:
+            raise ValueError(f"{name}_min must be >= 0 and <= {name}_max")
     if not 0 <= cfg["result_delay_min"] <= cfg["result_delay_max"]:
         raise ValueError("result_delay_min must be >= 0 and <= result_delay_max")
     return cfg

@@ -16,6 +16,7 @@ import java.nio.file.Files;
  * Input, one per line:  dump IDLE_MS TIMEOUT_MS   (wait until the screen is still, then read)
  *                       keys IDLE_MS TIMEOUT_MS   (the same for the on-screen keyboard; one XML
  *                                                  document per keyboard window, joined)
+ *                       tap X Y HOLD_MS           (touch the screen there; answers "OK 0")
  * Output:               "READY" once, then "OK BYTES\n" + XML, or "ERR message"
  * Ends when stdin closes (adb disconnected or the program on the computer ended).
  *
@@ -44,6 +45,12 @@ public class ScreenReader {
             for (String line; (line = in.readLine()) != null; ) {
                 try {
                     String[] p = line.trim().split(" ");
+                    if (p[0].equals("tap")) {
+                        tap(ui, Float.parseFloat(p[1]), Float.parseFloat(p[2]), Long.parseLong(p[3]));
+                        out.print("OK 0\n");
+                        out.flush();
+                        continue;
+                    }
                     try {
                         ui.waitForIdle(Long.parseLong(p[1]), Long.parseLong(p[2]));
                     } catch (java.util.concurrent.TimeoutException e) {
@@ -76,6 +83,23 @@ public class ScreenReader {
             out.flush();
         }
         System.exit(0);
+    }
+
+    /** The same touch as `input tap`, without starting a program on the phone for each one. */
+    private static void tap(UiAutomation ui, float x, float y, long holdMs) throws Exception {
+        long down = android.os.SystemClock.uptimeMillis();
+        touch(ui, down, android.view.MotionEvent.ACTION_DOWN, x, y);
+        Thread.sleep(holdMs);
+        touch(ui, down, android.view.MotionEvent.ACTION_UP, x, y);
+    }
+
+    private static void touch(UiAutomation ui, long down, int action, float x, float y) {
+        android.view.MotionEvent e = android.view.MotionEvent.obtain(
+                down, android.os.SystemClock.uptimeMillis(), action, x, y, 0);
+        e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+        boolean done = ui.injectInputEvent(e, false);
+        e.recycle();
+        if (!done) throw new IllegalStateException("the touch was not accepted");
     }
 
     private static byte[] read(Method dump, AccessibilityNodeInfo root, File file) throws Exception {
