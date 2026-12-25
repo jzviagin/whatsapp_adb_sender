@@ -131,6 +131,8 @@ class Adb:
                     logger.debug("screen changed while reading it, reading again (%s)", e, extra=extra)
                     time.sleep(0.2)
                     continue
+                if isinstance(e, TryAgain) and what == "keys":
+                    return None         # no keyboard is showing; the reader itself is fine
                 logger.warning("fast screen reader failed (%s); using the slower built-in one", e,
                                extra=extra)
                 self._stop_reader()

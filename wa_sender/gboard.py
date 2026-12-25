@@ -1,8 +1,8 @@
 """Typing by tapping the keys of Gboard, the on-screen keyboard - including its emoji panel.
 
 Keys are found by reading the keyboard's windows (Adb.keyboard_ui), so no positions are
-stored and any size/theme works. What Gboard cannot type (new lines, emoji it does not
-have) is typed with ADBKeyboard.
+stored and any size/theme works. What Gboard cannot type (e.g. emoji it does not have) is
+typed with ADBKeyboard.
 """
 
 import json
@@ -16,6 +16,12 @@ IME = "com.google.android.inputmethod.latin/"
 LETTER_KEY = re.compile(r"^[A-D]\d\d$")
 RTL = re.compile("[\u0590-\u08ff]")
 MIRRORED = str.maketrans("()[]{}<>", ")(][}{><")
+# Characters behind a long press: {character: key to hold}
+HOLD = {c: key for key, chars in {"-": "–—·", "^": "←↑↓→", '"': "“”„״", "'": "‘’‚׳",
+                                  ".": "…", "?": "¿", "!": "¡"}.items() for c in chars}
+# Labels of the Enter key when it makes a new line. If WhatsApp is set to "Enter is send" the
+# key is labelled "Send": it must never be tapped then.
+ENTER = ("enter", "היכנס")
 TONES = re.compile("[\U0001F3FB-\U0001F3FF]")
 # Order of the emoji in Gboard's panel: tells which category to open and how far to scroll
 with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "gboard_emoji.json"),
@@ -128,11 +134,6 @@ class GboardTyper:
         self.kb = None              # last reading, while it is still valid
         self.log = driver.log
 
-    @staticmethod
-    def available(adb):
-        return bool(getattr(adb, "reader", None)) and \
-            adb.shell("settings", "get", "secure", "default_input_method").strip().startswith(IME)
-
     def read(self):
         xml = self.adb.keyboard_ui()
         if not xml:
@@ -157,11 +158,20 @@ class GboardTyper:
 
     def type_char(self, char):
         """Type one character; raises CannotType if Gboard doesn't have it."""
-        if is_emoji(char):
+        if char not in HOLD and is_emoji(char):
             return self._type_emoji(char)
         kb = self.kb or self.read()
         if kb.is_emoji_panel:
             kb = self._leave_panel(kb)
+        if char in ("\n", "\r\n", "\r"):
+            enter = kb.key("ime_action")
+            if enter is None or enter.desc.strip().lower() not in ENTER:
+                raise CannotType("the Enter key does not make a new line")
+            self._tap(enter)
+            self.kb = None
+            return
+        if char not in kb.chars and char in HOLD:
+            return self._type_held(kb, char)
         if char not in kb.chars:
             kb = self._letters_with(kb, char) if char.isalpha() else self._symbols_with(kb, char)
         self._tap(kb.chars[char])
@@ -171,6 +181,31 @@ class GboardTyper:
                  or char.isdigit() or char == " " and "\u05d0" in kb.chars)
         if not stays:
             self.kb = None
+
+    def _type_held(self, kb, char):
+        """Hold the key, slide to the character in the row that pops up, let go."""
+        key = HOLD[char]
+        if kb.is_letters or key not in kb.chars:
+            # not the same key on the letters page: the Hebrew "-" there offers a digit
+            kb = self._symbols_with(kb, key, leave_letters=True)
+        x, y = kb.chars[key].center
+        self.kb = None
+        hit = None
+        self.adb.shell("input", "motionevent", "DOWN", x, y)
+        try:
+            for _ in range(5):              # the row takes a moment to appear
+                self.d.sleep(0.4)
+                hit = next((n for n in self.read().nodes if n.desc == char or n.text == char), None)
+                if hit:
+                    break
+            if hit:
+                x, y = hit.center
+                self.adb.shell("input", "motionevent", "MOVE", x, y)
+        finally:                            # CANCEL lets go without typing anything
+            self.adb.shell("input", "motionevent", "UP" if hit else "CANCEL", x, y)
+            self.kb = None
+        if not hit:
+            raise CannotType(f"no key for {char!r}")
 
     def _letters_with(self, kb, char):
         if not kb.is_letters:
@@ -188,8 +223,8 @@ class GboardTyper:
             kb = self._switch(kb.key("switch_to_next_language"), "next language")
         raise CannotType(f"no key for {char!r}")
 
-    def _symbols_with(self, kb, char):
-        if kb.is_letters:
+    def _symbols_with(self, kb, char, leave_letters=False):
+        if kb.is_letters and (leave_letters or char not in kb.chars):
             kb = self._switch(kb.key("switch_to_symbol"), "symbols")
         for _ in range(2):
             if char in kb.chars:

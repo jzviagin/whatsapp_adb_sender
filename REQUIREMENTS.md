@@ -238,10 +238,14 @@ types nothing but keeps the screen on, without which characters of a long messag
 - Emoji are picked in Gboard's emoji panel: recent ones, else by category and scrolling down
   (`wa_sender/gboard_emoji.json` holds the panel's order); skin tones by long press. Only a
   cell whose label is exactly that emoji is tapped, never the stickers.
-- What Gboard cannot type goes through ADBKeyboard: emoji not in the panel, and new lines
-  (that key may be set to send the message).
-- If Gboard fails, or the box does not show exactly the message (e.g. autocorrect), the box
-  is cleared and the whole text typed with the methods above. Needs the fast screen reader.
+- New lines: the Enter key, only if it is labelled "Enter" (if WhatsApp is set to "Enter is
+  send" it is labelled "Send" and never tapped). Characters such as – and → by long press.
+- What Gboard cannot type goes through ADBKeyboard, e.g. emoji not in the panel.
+- Before typing, the phone is switched to Gboard if another keyboard is selected (a run that
+  was cut off can leave ADBKeyboard selected), and the box is tapped again if no keyboard shows.
+- A whole text is never typed another way. If Gboard fails, or the box does not show exactly
+  the message (e.g. autocorrect), the box is cleared and the send is retried with Gboard after
+  a WhatsApp restart, then reported as an error. Needs the fast screen reader.
 
 ## 11. Phone prerequisites
 

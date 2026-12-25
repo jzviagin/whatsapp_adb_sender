@@ -10,7 +10,7 @@ import time
 import unicodedata
 
 from .dates import parse_divider
-from .gboard import CannotType, GboardError, GboardTyper
+from .gboard import IME, CannotType, GboardError, GboardTyper
 from .ui import Screen
 
 logger = logging.getLogger("wa_sender")
@@ -93,7 +93,6 @@ class WhatsAppDriver:
         self.log = logging.LoggerAdapter(logger, {"device": serial or "-"})
         self.last_xml = None
         self.no_results_retried = False
-        self.gboard_off = False         # it failed once: use the other methods
         self.last_wake = None
         self.last_action = None         # when the last UI interaction ended
 
@@ -178,9 +177,8 @@ class WhatsAppDriver:
     def type_text(self, text):
         mode = self.cfg["text_input"]
         if mode == "gboard":
-            if self._type_with_gboard(text):
-                return
-            mode = "auto"
+            self._type_with_gboard(text)
+            return
         plain = text.isascii() and "\n" not in text and "%s" not in text
         if mode == "input" or (mode == "auto" and plain):
             if not plain:
@@ -192,14 +190,9 @@ class WhatsAppDriver:
             self._type_with_adbkeyboard(text)
 
     def _type_with_gboard(self, text):
-        """Tap the text on Gboard; characters it doesn't have go through ADBKeyboard.
-        False if Gboard can't be used: nothing is left typed then."""
-        if self.gboard_off:
-            return False
-        if not GboardTyper.available(self.adb):
-            self.log.warning("Gboard is not the phone's keyboard or cannot be read; typing without it")
-            self.gboard_off = True
-            return False
+        """Tap the text on Gboard; only characters it doesn't have go through ADBKeyboard.
+        If Gboard can't be used this is an error: the text is never typed another way."""
+        self._open_gboard()
         self.pause()
         self.log.info("type %d characters (Gboard)", len(text))
         typer = GboardTyper(self)
@@ -210,9 +203,6 @@ class WhatsAppDriver:
                 if i:
                     self.sleep(self.uniform(self.cfg["key_delay_min"], self.cfg["key_delay_max"]))
                 try:
-                    # a new line is never tapped: that key can be set to send the message
-                    if char in ("\n", "\r\n", "\r"):
-                        raise CannotType("new line")
                     if missing and char != " ":
                         self._type_missing(missing, typer)
                         missing = ""
@@ -226,13 +216,39 @@ class WhatsAppDriver:
             if missing:
                 self._type_missing(missing, typer)
         except (GboardError, LookupError, ValueError, StopIteration) as e:
-            self.log.warning("typing with Gboard failed (%s); typing it all again without it", e)
-            self.gboard_off = True
             self._clear_entry(len(text))
-            self.sleep(self.cfg["poll_interval"])
-            return False
+            raise ui_error(f"typing with Gboard failed ({e}); nothing sent")
         self._acted()
-        return True
+
+    def _open_gboard(self):
+        """Make Gboard the phone's keyboard (a run that was cut off can leave ADBKeyboard
+        selected) and make sure it is on the screen."""
+        if not getattr(self.adb, "reader", None):
+            raise SendError(503, "device_unavailable", "Gboard cannot be used: the fast screen "
+                            "reader is not running on the phone; nothing sent")
+        current = self.adb.shell("settings", "get", "secure", "default_input_method").strip()
+        if not current.startswith(IME):
+            ime = next((i.strip() for i in self.adb.shell("ime", "list", "-a", "-s").splitlines()
+                        if i.strip().startswith(IME)), None)
+            if not ime:
+                raise SendError(503, "device_unavailable", "Gboard is not installed on the phone; nothing sent")
+            self.log.info("the phone's keyboard is %s; switching it to Gboard", current)
+            self.adb.shell("ime", "enable", ime)
+            self.adb.shell("ime", "set", ime)
+            self.sleep(self.cfg["keyboard_switch_settle"])
+        for _ in range(3):
+            if self.adb.keyboard_ui():
+                return
+            # the tap missed, e.g. the box moved while the previous keyboard was closing
+            screen = self._settled_screen()
+            box = screen.first(self.sel["message_entry"]) or screen.first(self.sel["search_field"])
+            if box is None:
+                break
+            self.log.info("no keyboard on the screen; tapping the text box again")
+            self.adb.tap(*box.center)
+            self.sleep(self.cfg["keyboard_switch_settle"])
+        if not self.adb.keyboard_ui():
+            raise ui_error("Gboard did not open; nothing sent")
 
     def _type_missing(self, text, typer):
         package = self.cfg["adbkeyboard_ime"].split("/")[0]
@@ -260,8 +276,7 @@ class WhatsAppDriver:
     def check_text_input_possible(self, text):
         mode = self.cfg["text_input"]
         plain = text.isascii() and "\n" not in text and "%s" not in text
-        needs_keyboard = mode == "adbkeyboard" or (mode == "auto" and not plain) \
-            or (mode == "gboard" and "\n" in text)
+        needs_keyboard = mode == "adbkeyboard" or (mode == "auto" and not plain)
         if mode == "input" and not plain:
             raise bad_input("text_input=input supports only single-line ASCII text")
         if needs_keyboard:
@@ -643,8 +658,6 @@ class WhatsAppDriver:
                     raise
                 self.log.warning("WhatsApp did not behave as expected; force-stopping and "
                                  "restarting it (restart %d/%d)", attempt + 1, restarts)
-                if e.extra.get("reason") == "number_mistyped":
-                    self.gboard_off = True      # other failures say nothing about the typing
                 self.restart_whatsapp()
             except Exception:
                 self.log.exception("unexpected failure")
@@ -721,16 +734,6 @@ class WhatsAppDriver:
                 raise ui_error("could not clear the text already in the message box; nothing sent")
         self.type_text(message)
         chat = self._wait_typed(message)
-        entry = chat.first(self.sel["message_entry"])
-        if self.cfg["text_input"] == "gboard" and not self.gboard_off and entry \
-                and not same_text(entry.text, message):
-            # e.g. Gboard's autocorrect changed a word
-            self.log.warning("Gboard typed something else (%r); typing it again without it", entry.text)
-            self.gboard_off = True
-            self._clear_entry(len(message) + len(entry.text))
-            self.sleep(self.cfg["poll_interval"])
-            self.type_text(message)
-            chat = self._wait_typed(message)
         entry = chat.first(self.sel["message_entry"])
         typed = entry.text if entry else ""
         if not same_text(typed, message):
